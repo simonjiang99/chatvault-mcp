@@ -460,11 +460,11 @@ chatvault-mcp calls --tasks --done ID
 
 Saving is off by default. Set `CHATVAULT_SAVE_TRANSCRIPT=1` to keep text and timestamps from both speakers on this Mac. Use `--no-save-transcript` to override it for one call. The assistant appends JSONL to `call-transcripts/` under the configured runtime directory (directory mode `0700`, file mode `0600`). The files contain no audio or credentials. Delete the corresponding JSONL file to remove a saved conversation.
 
-`--view` works independently of saving. It opens a temporary loopback page in the default browser. Keep its private URL to yourself. [View and reopen calls](TOOLS.md#view-and-reopen-calls).
+`--view` works independently of saving. It opens a temporary loopback page in the default browser. Keep its private URL to yourself. Use `calls --transcripts --open ID --handoff` for a read-only handoff summary of one saved call. [View and reopen calls](TOOLS.md#view-and-reopen-calls).
 
 ## Continuous Sync Daemon & Salt-Rotation Auto-Heal
 
-- **Foreground incremental watch (`chatvault-mcp sync --watch`):** Watches `db_storage` and its Desktop Chat 4.x subdirectories with `kqueue` on macOS/BSD and `inotify` on Linux (polling fallback elsewhere, e.g. Windows), debouncing WAL bursts (`--debounce-ms`). All platforms run periodic sweeps (`--fallback-interval`, `--full-sync-interval`) and write aggregate-only counts to `--status-file`. Pass `--core-only` to watch only `session.db`, `contact.db`, and `message_*.db`.
+- **Foreground incremental watch (`chatvault-mcp sync --watch`):** Watches `db_storage` and its Desktop Chat 4.x subdirectories with `kqueue` on macOS/BSD, `inotify` on Linux and recursive directory change notifications on Windows, debouncing WAL bursts (`--debounce-ms`). On Windows a directory change wakes the sync loop, which checks for stale databases. If notifications fail, polling continues (5 seconds by default on Windows). All platforms run periodic sweeps (`--fallback-interval`, `--full-sync-interval`) and write aggregate-only counts to `--status-file`. Pass `--core-only` to watch only `session.db`, `contact.db`, and `message_*.db`.
 - **Background macOS LaunchAgent (`chatvault-mcp daemon`):** Install and manage a `KeepAlive` background watcher cleanly:
   ```bash
   chatvault-mcp daemon install [--core-only] [--debounce-ms 300] [--fallback-interval 15]
@@ -561,6 +561,8 @@ The Windows status command reports task state only. Successful foreground sync d
 
 ## Opt-in group join from QR images
 
+`auto_submit` defaults to `false` (preview). Set it to `true` to let the adapter submit. ChatVault 0.13.0 and earlier permit submission when it is omitted, so set `auto_submit: false` explicitly on those versions. The Windows reference adapter still sends the image to File Transfer during a preview.
+
 Enable `auto_join_group` in `config.json` to watch image messages in allowlisted source chats and call a local desktop adapter. It is off by default and does not change MCP tools. Run `chatvault-mcp group-join check` once or leave it running with `sync --watch`; both work only through the configured adapter. See [Group join from QR images](GROUP_JOIN.md) for configuration, the adapter JSON protocol, events, and the REST state endpoint.
 
 ```json
@@ -568,7 +570,7 @@ Enable `auto_join_group` in `config.json` to watch image messages in allowlisted
   "enabled": true,
   "monitor_groups": ["Demo source group"],
   "apply_reason": "Hi, I'd like to join the project discussion.",
-  "auto_submit": true,
+  "auto_submit": false,
   "deduplicate": true,
   "adapter_cmd": "powershell -NoProfile -File C:\\path\\to\\group_join_adapter.ps1",
   "qr_decoder_cmd": ""

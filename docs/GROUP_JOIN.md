@@ -14,7 +14,7 @@ Add `auto_join_group` to `config.json` (see `config.example.json` for all fields
     "enabled": true,
     "monitor_groups": ["Demo source group"],
     "apply_reason": "Hi, I'd like to join the project discussion as {sender}.",
-    "auto_submit": true,
+    "auto_submit": false,
     "deduplicate": true,
     "adapter_cmd": "powershell -NoProfile -File C:\\path\\to\\group_join_adapter.ps1",
     "qr_decoder_cmd": ""
@@ -25,7 +25,7 @@ Add `auto_join_group` to `config.json` (see `config.example.json` for all fields
 - `enabled` defaults to `false`; enabling requires `monitor_groups` and `adapter_cmd`.
 - `monitor_groups` is an allowlist of exact group display names or local `@chatroom` IDs. Missing or ambiguous names stop that cycle with an error instead of guessing another chat.
 - `apply_reason` supports `{source_group}`, `{source_session}`, `{sender}`, `{date}`, `{time}`, and `{qr_digest}`. Unknown fields, attribute/index access, and conversion flags are rejected at startup. The rendered message is trimmed to 200 characters.
-- `auto_submit` is passed to the adapter. `false` asks the adapter to fill the join form without submitting; `true` lets it submit once.
+- `auto_submit` is passed to the adapter and defaults to `false`. `false` asks the adapter to fill the join form without submitting; `true` lets it submit once. ChatVault 0.13.0 and earlier default to `true`, so set the value explicitly on those versions.
 - `deduplicate` (default `true`) uses a SHA-256 digest of the decoded invite link. Once a code has been submitted or reported with a terminal status it is not resubmitted.
 - `adapter_cmd` is parsed with `shlex` (no shell redirection) and receives one JSON object on stdin. `CHATVAULT_GROUP_JOIN_ADAPTER_CMD` overrides it.
 - `qr_decoder_cmd` optionally replaces the built-in OpenCV decoder. Install the optional extra with `pip install "popcornnn-chatvault-mcp[qr]"` for OpenCV, or use a decoder such as `python C:\path\to\decode_qr.py`. `CHATVAULT_GROUP_JOIN_QR_DECODER_CMD` overrides it.
@@ -45,7 +45,7 @@ chatvault-mcp group-join check --json
 chatvault-mcp group-join state --json
 ```
 
-`sync --watch` starts the watcher automatically when `auto_join_group.enabled` is true in the selected config. It scans image messages in the allowlisted chats after each sync cycle. Only type-3 image messages are considered, and unrelated images/QR codes do not create events.
+`sync --watch` starts the watcher automatically when `auto_join_group.enabled` is true in the selected config. It scans image messages in the allowlisted chats after each sync cycle. If the message arrives before the local image, the scanner keeps its place for up to 60 seconds, including across restarts. It checks again during sync and idle fallback sweeps, then reports `image_unavailable` once on expiry. This retry only covers missing local files and never repeats a decoder or adapter call. Keep `--fallback-interval` below 60 seconds to allow idle retries. Only type-3 image messages are considered, and unrelated images/QR codes do not create events.
 
 `GET /api/group-join/state` returns the recent recorded outcomes and non-secret configuration summary. It uses the existing REST Bearer token and loopback guard.
 
@@ -60,7 +60,7 @@ Request on stdin (`wechat.core.group_join.request.v1`):
   "qr_content": "https://weixin.qq.com/g/...",
   "qr_content_kind": "group_invite",
   "reason": "Hi, I'd like to join the project discussion as Alice.",
-  "auto_submit": true,
+  "auto_submit": false,
   "source_session": "123@chatroom",
   "source_display_name": "Demo source group",
   "source_server_id": 42,
@@ -77,9 +77,9 @@ Result on stdout (`wechat.core.group_join.result.v1`):
 ```json
 {
   "status": "pending",
-  "submitted": true,
+  "submitted": false,
   "group_name": "Project discussion",
-  "message": "request submitted; waiting for approval",
+  "message": "join form ready; auto_submit=false",
   "retryable": false
 }
 ```
@@ -90,13 +90,14 @@ The adapter should use the official client's own QR recognition / join dialog an
 
 ### Bundled Windows reference adapter
 
-The repository ships `adapters/windows/group_join_adapter.ps1`, a Windows PowerShell 5.1+ adapter built for WeChat 4.x (validated with 4.2.2 on Windows 11). It needs a logged-in desktop WeChat session on the same interactive desktop as ChatVault, plus the built-in Windows OCR languages (English and/or Simplified Chinese). Configure it with the full path to the script:
+The repository ships `adapters/windows/group_join_adapter.ps1`, a Windows PowerShell 5.1+ adapter built for WeChat 4.x. Testing on Windows 11 with WeChat 4.2.2 covered QR extraction. Form checks used synthetic controls. A real group application form and submission remain unverified. It needs a logged-in desktop WeChat session on the same interactive desktop as ChatVault, plus the built-in Windows OCR languages (English and/or Simplified Chinese). Configure it with the full path to the script:
 
 ```json
 {
   "auto_join_group": {
     "enabled": true,
     "monitor_groups": ["Demo source group"],
+    "auto_submit": false,
     "adapter_cmd": "powershell -NoProfile -ExecutionPolicy Bypass -File C:\\path\\to\\adapters\\windows\\group_join_adapter.ps1"
   }
 }
@@ -109,9 +110,11 @@ It performs only official-client UI steps:
 3. Opens the image's context menu (**Open in new window**), then the viewer's **Extract QR code / 识别图中二维码** action.
 4. Reads the resulting WeChat join page/dialog with Windows OCR, fills the rendered `reason` into the request-message field, and, when `auto_submit` is true, clicks the join/apply button once and reads the confirmation.
 
-With `auto_submit: false` it fills the form and leaves the dialog open for a human to submit; the result is `pending` with `submitted: false`. Expired, full, already-member, pending-approval, busy and failure pages are mapped to the matching adapter statuses; when the outcome cannot be confirmed after a click it returns `unclear` rather than retrying. The adapter does not send the invite link to any external service, and staging uses only the local self-chat. Set `CHATVAULT_GROUP_JOIN_ADAPTER_DEBUG=1` to write step diagnostics to stderr (stdout remains one JSON result).
+The workflow uses preview mode when `auto_submit` is omitted. On ChatVault 0.13.0 and earlier, set `auto_submit: false` explicitly. The Windows adapter requires a JSON boolean in the request. In preview mode it only fills a single, labeled, empty, writable Windows UI Automation field on a separate recognized join surface. A verified fill returns `pending` with `submitted: false`. If the form or field cannot be confirmed, expect `unclear` and review manually. This can include WeChat versions that do not expose an accessible edit control.
 
-Because every run sends one image to File Transfer and may leave a page open, use `group-join state` to inspect outcomes and close stray WeChat dialogs before retrying. The adapter closes only its own leftover image viewer / embedded WeChat web view at startup; it never closes the main WeChat window.
+Expired, full, already-member, pending-approval, busy and failure pages are mapped to the matching adapter statuses; when the outcome cannot be confirmed after a click it returns `unclear` rather than retrying. Set `CHATVAULT_GROUP_JOIN_ADAPTER_DEBUG=1` to write step diagnostics to stderr (stdout remains one JSON result).
+
+Even a preview attempts to send the image to File Transfer. Keep that conversation visible in the sidebar, avoid other chats with the same name, and do not interact with the desktop during a run. OCR checks the sidebar and chat header but cannot authenticate a recipient. If recognition fails or focus changes, inspect the chat and any unsent draft before retrying. Use `group-join state` to inspect outcomes. The adapter closes only its own leftover image viewer / embedded WeChat web view at startup; it never closes the main WeChat window.
 
 ## Outcome and deduplication rules
 
