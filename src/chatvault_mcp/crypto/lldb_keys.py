@@ -521,7 +521,7 @@ def _is_core_rel(rel):
     return (
         rel.startswith("message/")
         and len(parts) >= 2
-        and re.fullmatch(r"message_[0-9]+\\.db", parts[-1]) is not None
+        and re.fullmatch(r"(?:message|biz_message)_[0-9]+\\.db", parts[-1]) is not None
     )
 
 core_dbs = set()
@@ -1203,6 +1203,14 @@ def _log_lldb_diagnostics(
     if isinstance(returncode, int) and returncode != 0:
         log.warning(exit_prefix, returncode)
         return "debugger_failed"
-    if any(ind in combined for ind in ("attach failed", "cannot attach", "process exited with status = -1")):
+    if any(ind in combined for ind in ("attach failed", "cannot attach")):
         return "debugger_failed"
+    exit_statuses = re.findall(
+        r"process(?:\s+\d+)?\s+exited with status\s*=\s*(-?\d+)", combined
+    )
+    if any(int(status) == -1 for status in exit_statuses):
+        return "debugger_failed"
+    if any(int(status) != 0 for status in exit_statuses):
+        log.warning("Shadow LLDB capture ended when the client exited before capture")
+        return "client_exited"
     return None

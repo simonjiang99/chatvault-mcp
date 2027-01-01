@@ -41,6 +41,7 @@ from chatvault_mcp.config import (
     Config,
     WeChatConfigError,
     load_service_config,
+    source_access_allowed,
     load_config,
     load_send_config_fallback,
     resolve_imported_archive_path,
@@ -136,6 +137,7 @@ from chatvault_mcp.reply.reconcile import check_history
 from chatvault_mcp.send import (
     SendAdapterConfig,
     approve_and_send as _approve_and_send,
+    resolve_draft_only,
     resolve_outbound_ledger_path,
     send_text as _send_text,
 )
@@ -311,6 +313,7 @@ def create_mcp_server(
         except Exception as e:
             logger.warning("Could not auto-load config for HistoryReader: %s", redact_sensitive(str(e)))
 
+    server.source_allowed = lambda: source_access_allowed(config)
     auto_sync_core: Optional[Callable[[], Any]] = None
     core_refresh_syncer: Optional[Callable[[], Any]] = None
     explicit_syncer: Optional[Callable[[], Any]] = None
@@ -4272,7 +4275,7 @@ def create_mcp_server(
         body: str,
         idempotency_key: str,
         target: str,
-        draft_only: bool = False,
+        draft_only: bool | None = None,
         display_name: str = "",
         require_elicitation: bool = False,
     ) -> dict:
@@ -4286,11 +4289,12 @@ def create_mcp_server(
                 raise ValueError("idempotency_key is required")
             existing_ledger = _get_outbound_ledger(create=False)
             ledger_path = None if existing_ledger is not None else _resolve_ledger_path()
-            effective_draft = bool(draft_only or require_elicitation)
+            requested_draft = resolve_draft_only(config, draft_only)
+            effective_draft = requested_draft or require_elicitation
             toxic_verdict = None
             require_approval_reason: Optional[str] = None
             approval_metadata: Optional[Dict[str, Any]] = None
-            if not draft_only:
+            if not requested_draft:
                 toxic_verdict, require_approval_reason, approval_metadata = (
                     _evaluate_toxic_flow(target, body)
                 )
@@ -4315,7 +4319,7 @@ def create_mcp_server(
                 and result.get("status") == "awaiting_approval"
             ):
                 result["toxic_flow"] = toxic_verdict.to_summary_dict()
-            elif require_elicitation and not draft_only:
+            elif require_elicitation and not requested_draft:
                 result["elicitation_fallback"] = "draft_only"
             return result
         return safe(_impl)
@@ -4327,7 +4331,7 @@ def create_mcp_server(
         body: str,
         idempotency_key: str,
         target: str,
-        draft_only: bool = False,
+        draft_only: bool | None = None,
         display_name: str = "",
         require_elicitation: bool = False,
         ctx: Optional[Context] = None,
@@ -4338,7 +4342,7 @@ def create_mcp_server(
                 PermissionError("Outbound messaging is disabled in demo mode."),
                 error_type="DemoModeSendDisabled",
             )
-        if draft_only or not client_supports_elicitation(ctx):
+        if draft_only or (config and config.send_outbound_mode == "stage") or not client_supports_elicitation(ctx):
             return await asyncio.to_thread(
                 _sync_wechat_core_send_text,
                 body=body,
@@ -4773,6 +4777,7 @@ def create_mcp_server(
 
     # Attach event push resource subscription
     def _event_head(group: str) -> dict:
+        server._check_source()
         policy = _get_privacy_policy()
         if policy.is_empty:
             if journal and hasattr(journal, "head"):
@@ -5146,6 +5151,10 @@ def create_mcp_server(
         arguments = arguments or {}
         if name not in active_tool_required:
             return safe_error(f"Unknown tool: {name}", error_type="ToolNotFound")
+
+        if not server.source_allowed():
+            return safe_error("Source access revoked or changed.", error_type="PermissionError",
+                              hint="Reconnect locally with chatvault-mcp setup --onboard.", retryable=False)
 
         # Validate required arguments
         required = active_tool_required[name]

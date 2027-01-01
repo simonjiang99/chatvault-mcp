@@ -76,6 +76,8 @@ class Plan:
     affected: list[str] = field(default_factory=list)
     destination: str | None = None
     result_id: str | None = None
+    interaction: dict | None = None
+    publication: dict | None = None
     retained: str | None = None
     anchor: tuple[str, str] | None = None
 
@@ -130,6 +132,8 @@ class Plan:
             "anchor": list(self.anchor) if self.anchor else None,
             "items": self.outcomes,
             "result_id": self.result_id,
+            **({"interaction": self.interaction} if self.interaction else {}),
+            **({"publication": self.publication} if self.publication else {}),
             "check_attachments": self.change.kind in ("note_edit", "note_share", "note_create"),
         }
 

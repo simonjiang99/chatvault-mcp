@@ -35,6 +35,29 @@ chatvault-mcp setup --demo --read-only --toolsets triage --verify --json
 
 After the owner chooses to connect an authorized local archive, use a separate entry without `--demo`. Keep `--read-only --toolsets triage` for daily queries. Verify the selected server and archive, then check `db_available=true`. A demo reports `demo_mode=true`. Other servers can omit that field, so its absence alone cannot identify the archive. Real query results may be sent to the selected model. Read-only access still allows local snapshot refresh. See [client examples](#mcp-client-configurations) for other configurations.
 
+## Local source authorization
+
+Use `chatvault-mcp setup --json` to preview `onboarding.accounts`, `onboarding.selected_account`, storage and access before choosing. Account labels are masked. Existing `db_dir` or unambiguous `wxid` selections are shown as saved.
+
+`chatvault-mcp setup --interactive` guides MCP client configuration. For local stdio setup without `--demo`, it first offers the source wizard when it finds accounts, a ZIP source, or an offline or revoked selection. For a read-only local query check, run `chatvault-mcp setup --verify --json` separately. It includes the four results below under `verify.checks` and also supports existing configurations without a source grant.
+
+Run `chatvault-mcp setup --onboard` in a private terminal on the source device. Use the same `--config FILE` throughout if you keep separate accounts. The wizard never registers clients, starts a watcher, enables sending or needs a network connection.
+
+- **local** lists Desktop Chat 4.x accounts with masked suffixes. Select an account by number. The wizard checks the configured or default owner-only `keys.json` against that account's message databases. Confirm snapshot creation to save the selection across restarts. If the check fails, choose **authorize** to supply the path to another authorized local `keys.json`, **retry** after granting file access to the terminal, or **local** to reselect. No credential is created from a login. Keep OS protections enabled. Never put keys in chat, logs, diagnostics, cloud folders or on another device.
+- **zip** imports a Desktop Chat 4.1.13+ merge-forward ZIP and its attachments into an isolated archive. Use `--read-only --toolsets search` for `wechat_core_imported_search`. The triage preset omits this tool. This source has no live sync.
+- **demo** creates or reuses the synthetic sandbox without replacing a selection. Connect with `chatvault-mcp mcp --demo --read-only`.
+- **cancel** or EOF leaves the active configuration unchanged. No retry runs in the background. **current** checks the same saved source after restart. A missing directory never selects another account.
+
+Local snapshots and imported archives are readable private files under the app data directory (`sources/`). The selected configuration stores the absolute source and storage paths, a credential file reference and a generated `source_grant` record. Source environment overrides are rejected. Multiple discovered accounts require explicit selection. Use `setup --client` with the same configuration after authorization. Only share results with a trusted client.
+
+Adding `--json` or `--verify` to `chatvault-mcp setup --onboard` checks the saved local or ZIP grant without opening the wizard. With no grant the status is `unconfigured`. To check an existing demo, use `chatvault-mcp setup --demo --verify`.
+
+The `wechat.core.onboarding.v1` JSON report contains no paths, credentials, account names or message content. `account_match` covers the selected message store. For snapshots, `text_readable` samples up to five text rows per chat across up to 25 recent chats. For ZIPs it checks visible imported rows. `visible_dates` gives the visible UTC date bounds. `media_sample` checks local availability of one attachment without downloading it. A ZIP or demo has no live account match.
+
+`ready` and `partial` exit successfully. Check individual results for missing media or incomplete data. `offline` means unavailable source storage, independent of internet connectivity. `no_records` means no visible messages. `read_failed` means a read could not be verified. `missing`, `wrong_account`, `permission_denied` and `unsupported` have distinct local recovery steps. `expired` means previously verified credentials disappeared or stopped matching. Reopen **current** and authorize again. Client settings and unrelated configuration are retained.
+
+Run `chatvault-mcp setup --revoke` separately with the same config to disable its `source_grant`. Running MCP and REST services using that grant deny subsequent access, even after a new grant replaces it. To reconnect, authorize the account again or reimport the ZIP, then restart the services using that config. Revocation retains local files and does not erase results already received or control separately configured readers. Never share the private configuration or snapshot directory.
+
 ## Visible chat without database access
 
 On macOS 14+, run `chatvault-mcp vision --check` to check Screen Recording permission, then `chatvault-mcp vision --once` for a redacted observation. See [visible chat OCR](VISION_FALLBACK.md) for window selection, privacy limits and incremental watching.
@@ -106,6 +129,7 @@ Copy [config.example.json](../config.example.json) to `~/.config/chatvault-mcp/c
   "image_aes_key": null,
   "image_xor_key": null,
   "send_api_url": null,
+  "send_outbound_mode": null,
   "send_api_token": null,
   "send_allowed_targets": [],
   "send_blocked_targets": [],
@@ -165,6 +189,7 @@ Copy [config.example.json](../config.example.json) to `~/.config/chatvault-mcp/c
 | `CHATVAULT_AUDIO_EXPORT_DIR` | `~/.local/share/chatvault-mcp/decoded_audio` | Private directory (`0700`) for derived 16 kHz WAV audio |
 | `CHATVAULT_IMAGE_AES_KEY` | Auto-derived offline (`kvcomm`) | Optional 16-byte / 32-hex AES-128 key override for Desktop Chat 4.1+ V2 `.dat` images (when unset and absent from `keys.json`, performs a bounded read-only scan of `msg/attach` `.dat` samples and `kvcomm` `uin` metadata) |
 | `CHATVAULT_IMAGE_XOR_KEY` | Auto-detected | Optional 1-byte XOR tail/legacy key override (e.g. `0xe5`) |
+| `CHATVAULT_MOMENTS_ADAPTER_CMD` | Unset | Trusted executable and arguments for [approved Moments actions](SOCIAL.md#dispatch-through-a-local-moments-helper). Only `moments_adapter="command"` can invoke it |
 | `CHATVAULT_GROUP_JOIN_ADAPTER_CMD` | Unset | Overrides `auto_join_group.adapter_cmd` for the opt-in [group-join workflow](GROUP_JOIN.md) |
 | `CHATVAULT_GROUP_JOIN_ADAPTER_DEBUG` | Unset | Enables stderr step diagnostics in the bundled Windows group-join adapter |
 | `CHATVAULT_GROUP_JOIN_QR_DECODER_CMD` | Unset | Overrides `auto_join_group.qr_decoder_cmd` for local QR image recognition |
@@ -209,11 +234,23 @@ Copy [config.example.json](../config.example.json) to `~/.config/chatvault-mcp/c
 | `CHATVAULT_EMBED_PROVIDER` | `auto` | Embedding provider (`auto`, `ollama`, `openai`; `embed_provider`) |
 | `CHATVAULT_EMBED_TIMEOUT_SECONDS` | `15.0` | Timeout in seconds for local embedding calls (`embed_timeout_seconds`) |
 | `CHATVAULT_LIVE_SQLCIPHER` | `0` (`false`) | Opt-in toggle (`1`/`true`) for staged read-only `LiveSQLCipherPool` queries (`live_sqlcipher_enabled`) |
-| `CHATVAULT_INCLUDE_BIZ_MESSAGES` | `0` (`false`) | Include service account messages in core sync, history, search, statistics, unread previews and the timeline. Set it for both the sync and reader processes |
+| `CHATVAULT_INCLUDE_BIZ_MESSAGES` | `1` (`true`) | Include service-account messages in core sync, history, search, statistics, unread previews and the timeline. Set `0`, `false`, `off` or `no` in both sync and reader processes to opt out (legacy alias `WECHAT_INCLUDE_BIZ_MESSAGES`). With this setting, sync classifies `biz_message_*.db` as media, so a sync that includes media can still copy those databases. |
 | `CHATVAULT_MCP_AUTO_SYNC` | `1` (`true`) | Automatically run core incremental sync (`sync_core_if_stale`) before MCP queries |
 | `CHATVAULT_MCP_AUTO_SYNC_INTERVAL` | `1.0` | Throttle interval (seconds) between MCP pre-query `sync_core_if_stale` checks |
 | `CHATVAULT_PASSPHRASE_FILE` | `<keys_dir>/passphrase.key` | Optional `0600` fallback file for saved SQLCipher 4 account passphrase when macOS Keychain is unavailable or disabled |
 | `CHATVAULT_MCP_DISABLE_KEYCHAIN` | `0` (`false`) | Disable macOS Keychain lookups/writes for saved account passphrase (uses `CHATVAULT_PASSPHRASE_FILE` / `passphrase.key` instead) |
+
+## Group digest inputs
+
+The [daily group digest](TOOLS.md#daily-group-digest) reads the configured `decrypted_dir` and applies the configuration's privacy exclusions. Use `-c CONFIG` to select the account configuration or `--db-dir DIR` to point to an authorized decrypted snapshot. A pinned configuration requires the same snapshot. Use a finished snapshot. If SQLite still has pending journal data, retry after sync completes.
+
+Match `--status-file FILE` to the job that produced that snapshot. The default daemon writes `~/.local/share/chatvault-mcp/scheduled-sync.status`. Custom daemon labels default to `scheduled-sync.<label>.status` in the same directory. Foreground `sync` writes a status file only when given `--status-file`. These aggregate files contain no account ID, so a status file from another account can make stale data appear current.
+
+The digest preserves the daemon's timestamp, state, exit code and available counts in `last_sync`. Missing or unreadable status yields `null`. Even an `ok` status can include skipped databases, busy sources or reused snapshots. These leave the whole day unverified (`sync_incomplete`).
+
+## Portable archive inputs
+
+[`archive export`](MEDIA_JOBS.md#portable-offline-archive) reads the configured `decrypted_dir` snapshot and the corresponding cache beside `db_dir` (`db_storage`). It uses the configured privacy exclusions and explicit image settings, without account discovery, sync or key search. To select another snapshot, use `--db-dir PATH_TO_DECRYPTED`. This resets the media root to that snapshot. If the matching cache is elsewhere, add `--media-root PATH_CONTAINING_MSG`. Either override drops the configured image keys. Keep inputs from the same account. `archive verify` needs only the copied directory. Both commands require POSIX.
 
 ## REST authentication and private files
 
@@ -347,7 +384,7 @@ For legacy SSE clients that cannot send Bearer headers yet, pass `--insecure-no-
 
 `mcp --connection-profile DIR --message-tools` enables two more read-only tools. For stdio, `companion client-config` accepts the same flag. For HTTP, use it on the server.
 
-For [contacts, groups, Moments and notes](SOCIAL.md), use `--social-tools` with a registered snapshot or a new demo created with `companion init-demo --with-social`. Both `mcp` and `companion client-config` require a profile, explicit `--companion` and stdio. `--social-sandbox` includes these reads and enables private rehearsals on that demo only. The owner CLI uses `companion social` and requires `--sandbox` for rehearsals and operation lookup. Demo data and receipts stay under `social/` inside the profile. Saving a ZIP uses `social-exports/`. No global setting activates either surface.
+For [contacts, groups, Moments and notes](SOCIAL.md), use `--social-tools` with a registered snapshot or a new demo created with `companion init-demo --with-social`. Both `mcp` and `companion client-config` require a profile, explicit `--companion` and stdio. `--social-sandbox` includes these reads and enables private rehearsals on that demo only. The owner CLI uses `companion social` and requires `--sandbox` for actions and operation lookup. With the command adapter configured and explicitly selected, an approved `simulate` can change WeChat. Demo data and receipts stay under `social/` inside the profile. Saving a ZIP uses `social-exports/`. No global setting activates either surface.
 
 For the [desktop workspace](DESKTOP.md), use `companion init-demo --with-desktop` for a new synthetic profile or `companion init-desktop` with an explicit registered instance and generation. The private store lives under `desktop/` inside that profile. The owner invokes `companion desk` for JSON commands or `companion desktop` with a trusted `--app` and `--companion` for a local window. Specify `--profile` once per login. The optional `--desktop-tools` flag on `mcp` or `companion client-config` requires stdio and a trusted helper. It grants no authority to edit rules or record observations. Existing send and reply settings are independent.
 
@@ -391,6 +428,44 @@ Run `chatvault-mcp companion window-status --app "$desk"` with the absolute path
 - **OCR backend (`--ocr auto|vision|tesseract`):** On macOS, `auto` selects native Apple Vision OCR (`/usr/bin/swift`) for `zh-Hans`, `zh-Hant`, and `en-US`, falling back to `tesseract` (`chi_sim`/`eng`) if available. On Linux and Windows, put Tesseract on `PATH` with `chi_sim` or `eng` language data. `doctor --json` reports the detected executable backend under `media_decoders`. It does not test language packs or OCR quality.
 - **Whisper model auto-discovery:** When `CHATVAULT_WHISPER_MODEL` / `whisper_model_path` is unset, `chatvault-mcp index --voice` scans `~/.local/share/chatvault-mcp/models`, `~/.cache/whisper`, `~/.local/share/whisper`, and `~/Library/Application Support/whisper` for `ggml-*.bin` (requires `whisper-cli` on `PATH`), or delegates to `CHATVAULT_TRANSCRIBE_CMD` / `transcribe_cmd`.
 - **Chat history FTS5 indexing (`--chats`):** Opt in via `chatvault-mcp index --chats [--session ID] [--limit N]` to cursor-index decrypted chat tables incrementally for `find --kind chat` and `wechat_core_search_all(..., include_index=True)`.
+
+## Outbound voice call sandbox
+
+Pass `--sandbox DIR` on every `call-control` invocation. Use the same private directory for the CLI and the optional stdio server so they share durable attempt receipts. Start the server with this command.
+
+```bash
+chatvault-mcp call-control --sandbox DIR mcp
+```
+
+This server supports synthetic [preview and status](TOOLS.md#outbound-voice-call-sandbox) only. It ignores `CHATVAULT_CALL_ADAPTER_CMD` and rejects explicit `--adapter-cmd`. Approval stays in the CLI. The standard MCP server and inbound call assistant are unchanged.
+
+### External outbound call helper
+
+The CLI defaults to offline simulation. To use a trusted local WeChat UI helper, pass `--adapter-cmd COMMAND` on the `call-control` group before `preview`, `approve` or `status`. The option takes precedence over `CHATVAULT_CALL_ADAPTER_CMD`. Scope the variable to the intended commands and unset it for simulations. **Approval with a helper can place a real call.** An optional macOS [example UI helper](#example-macos-ui-helper) is included in `scripts/wechat_ui_helper.swift`.
+
+Use a separate private directory for each account and helper. Use absolute paths and keep the helper, working directory, account, arguments and environment stable. ChatVault splits the command with `shlex.split` and starts it directly without a shell. Quote paths with spaces inside the command string. Keep secrets out of arguments. The private receipt binds the parsed arguments, executable path and working directory by digest, which does not verify executable contents or the logged-in account.
+
+See the [CLI example and JSON protocol](TOOLS.md#external-call-helper-protocol). The helper runs with your privileges and must verify the account and call identity itself. Use only a helper you trust to perform read-only lookups and to refuse uncertain operations.
+
+### Example macOS UI helper
+
+`scripts/wechat_ui_helper.swift` is an optional trusted example for WeChat 4.2.x on macOS, tested with WeChat 4.2.2 and its English UI. It speaks both the [call protocol](TOOLS.md#external-call-helper-protocol) and the [Moments helper protocol](SOCIAL.md#dispatch-through-a-local-moments-helper). The helper uses macOS Vision OCR and synthetic clicks; grant Accessibility and Screen Recording to the process that runs it, keep WeChat logged in and visible, and review every preview before approval.
+
+It opens chats and looks up sidebar names through [wechat-send-bridge](https://github.com/Popcornnnnnnnn/wechat-send-bridge) `wxsend`, observes the call menu and call window, waits for the authorized duration and clicks the hang-up control. It reports native call verification only after observing the target in the call window. Call targets must support WeChat voice calls; the helper does not switch accounts or infer a missing identity. Set `CHATVAULT_WECHAT_HELPER_ALIASES` to a JSON object mapping an exact target ID to its visible chat title when they differ.
+
+For Moments, the example currently supports `publish` only, with one image supplied by `CHATVAULT_WECHAT_HELPER_IMAGE`; `audience` may be `self` or `public`. It reports `native_verified=false` after the composer closes because the private feed may not be readable from OCR. `like`, `unlike`, `comment` and `reply` are not implemented in this example and exit nonzero.
+
+```sh
+swiftc -O scripts/wechat_ui_helper.swift -o "$HOME/.local/bin/chatvault-wechat-ui-helper"
+export CHATVAULT_WECHAT_WXSEND_BIN=/absolute/path/to/wechat-send-bridge/wxsend
+export CHATVAULT_WECHAT_HELPER_STATE_DIR="$HOME/.local/share/chatvault-mcp/wechat-ui-helper"
+export CHATVAULT_WECHAT_HELPER_IMAGE=/absolute/path/to/image.png
+helper="$HOME/.local/bin/chatvault-wechat-ui-helper"
+chatvault-mcp call-control --sandbox DIR --adapter-cmd "$helper" preview --key trial-1 --target DISPLAY_NAME --hangup-after 10
+CHATVAULT_MOMENTS_ADAPTER_CMD="$helper" chatvault-mcp companion social --profile PROFILE --companion COMPANION --sandbox preview
+```
+
+Use a private state directory per account and helper. The helper stores attempt mappings atomically with mode `0600`; do not share the directory or point it at another logged-in account. Set `CHATVAULT_WECHAT_HELPER_DEBUG=1` to print OCR diagnostics to stderr; never enable it when logs could expose chat content. Compile and review the script before trusting it; newer WeChat releases can move controls, so verify the UI after upgrading.
 
 ## Silent call routing
 
@@ -579,7 +654,7 @@ Enable `auto_join_group` in `config.json` to watch image messages in allowlisted
 
 ## Troubleshooting & FAQ
 
-- **`Shadow bootstrap failed [code]` on macOS** — Follow the hint printed by `--shadow-bootstrap`. Use the [safe feedback template](SAFETY.md#shadow-bootstrap-feedback) to report the bracketed code and versions. Keep system protections enabled and leave out logs and paths.
+- **`Shadow bootstrap failed [code]` on macOS** — Follow the hint printed by `--shadow-bootstrap`. `desktop_wechat_running` / `client_exited` means the shadow client exited before capture; WeChat 4.x runs one instance, so quit desktop WeChat completely before retrying (`--shadow-bootstrap --pid PID` attaches to the running process instead). Use the [safe feedback template](SAFETY.md#shadow-bootstrap-feedback) to report the bracketed code and versions. Keep system protections enabled and leave out logs and paths.
 - **`PermissionError: task_for_pid failed with kern_return_t=5` (Hardened Runtime & SIP):** Stock signed macOS Desktop Chat 4.1/4.2 builds use **Hardened Runtime** without `get-task-allow`, so macOS System Integrity Protection (SIP) blocks LLDB / `task_for_pid` attachment even when `sudo DevToolsSecurity -enable` is enabled. Extracting new SQLCipher keys requires relaxing SIP debugging restrictions or attaching to a debug-signed binary copy; meanwhile `chatvault-mcp doctor`, `chatvault-mcp demo`, `chatvault-mcp keys --image-keys-only`, reading existing `keys.json` / decrypted snapshots, `chatvault-mcp keys --import FILE`, `chatvault-mcp keys --passphrase-file FILE`, and `chatvault-mcp import-zip <archive.zip>` all work with stock SIP enabled.
 - **`Operation not permitted` reading client container directory:** Grant **Full Disk Access** to your terminal, IDE, or Python runtime in **System Settings → Privacy & Security → Full Disk Access**.
 - **`UnsafeLegacyCursor: Maximum server ID is not an incremental cursor`:** In Desktop Chat 4.0+, `server_id` is not globally monotonic across shards. Legacy `since_id` is rejected; use cursor pagination (`wechat_core_messages`) or `wechat_core_events`.

@@ -192,13 +192,23 @@ def pytest_runtest_call(item):
         raise
 
 
+@pytest.fixture
+def bridge_status(monkeypatch):
+    """Pair synthetic send transports with a read-only capability declaration."""
+    status = {"reachable": True, "send_mode": "send", "supports_stage": True}
+    monkeypatch.setattr("chatvault_mcp.bridge_client.fetch_bridge_status", lambda *a, **kw: status)
+    return status
+
+
 @pytest.fixture(autouse=True)
 def _clear_core_only_env(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Prevent exported CHATVAULT_MCP_CORE_ONLY / CHATVAULT_MCP_DEMO from altering test defaults."""
+    """Prevent exported CHATVAULT_MCP_* / INCLUDE_BIZ flags from altering test defaults."""
     monkeypatch.delenv("CHATVAULT_MCP_CORE_ONLY", raising=False)
     monkeypatch.delenv("WECHAT_MCP_CORE_ONLY", raising=False)
     monkeypatch.delenv("CHATVAULT_MCP_DEMO", raising=False)
     monkeypatch.delenv("WECHAT_MCP_DEMO", raising=False)
+    monkeypatch.delenv("CHATVAULT_INCLUDE_BIZ_MESSAGES", raising=False)
+    monkeypatch.delenv("WECHAT_INCLUDE_BIZ_MESSAGES", raising=False)
 
 
 @pytest.fixture(autouse=True)
@@ -218,6 +228,21 @@ def _sync_windows_home_env(monkeypatch: pytest.MonkeyPatch) -> None:
                 orig_setenv("HOMEPATH", value[len(drive):] or "\\")
 
     monkeypatch.setenv = _setenv  # type: ignore[method-assign]
+
+
+@pytest.fixture
+def isolated_account_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Exercise account discovery without a saved config or environment overrides."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("SUDO_USER", raising=False)
+    for prefix in ("CHATVAULT", "WECHAT"):
+        for setting in ("CONFIG_FILE", "DB_DIR", "WXID", "DECRYPTED_DIR"):
+            monkeypatch.delenv(f"{prefix}_{setting}", raising=False)
+
+    root = tmp_path / "search_root"
+    root.mkdir()
+    monkeypatch.setattr("chatvault_mcp.config.get_search_roots", lambda: [root])
+    return root
 
 
 @pytest.fixture

@@ -2,7 +2,7 @@
 # This program is free software: you can redistribute it and/or modify
 # it under the terms of the GNU General Public License, version 3 or later.
 
-"""Strict, disjoint requests for synthetic-only changes."""
+"""Strict, disjoint requests for reviewed social changes."""
 
 from __future__ import annotations
 
@@ -188,13 +188,24 @@ class Request(StrictRecord):
     login: Login
     idempotency_key: Key
     change: Proposal
+    moments_adapter: Literal["synthetic", "command"] | None = None
+
+    @model_validator(mode="after")
+    def moments_only(self):
+        if self.moments_adapter is not None and not isinstance(self.change, (Like, CommentOnPost, Publish)):
+            raise ValueError("The Moments adapter only accepts post_like, post_comment and post_publish")
+        return self
 
     @property
     def media(self) -> bool:
         return bool(getattr(self.change, "assets", [])) or self.change.kind in ("note_edit", "note_share")
 
     def fingerprint(self) -> str:
-        return digest("social-change.v1", self.model_dump())
+        # Keep existing keys and in-flight reviews valid when the adapter is omitted.
+        fields = self.model_dump()
+        if self.moments_adapter is None:
+            del fields["moments_adapter"]
+        return digest("social-change.v1", fields)
 
 
 class Approval(StrictRecord):

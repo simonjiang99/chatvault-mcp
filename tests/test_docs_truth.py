@@ -48,7 +48,7 @@ DOC_FILES = sorted(
 )
 
 # Runtime-derived Config dataclass fields that are not JSON keys in config.json
-_DERIVED_CONFIG_FIELDS = frozenset({"wechat_base_dir", "config_file"})
+_DERIVED_CONFIG_FIELDS = frozenset({"wechat_base_dir", "config_file", "source_grant_id"})
 
 # Client-side placeholder env var printed by `companion client-config --transport streamable-http`
 _ALLOWED_CLIENT_PLACEHOLDER_ENVS = frozenset({"CHATVAULT_MCP_HTTP_TOKEN"})
@@ -112,6 +112,12 @@ def _collect_code_env_vars() -> set[str]:
         "env_prefixes",
     }
     found: set[str] = set()
+    swift_scripts = PROJECT_ROOT / "scripts"
+    if swift_scripts.is_dir():
+        for swift in sorted(swift_scripts.rglob("*.swift")):
+            text = swift.read_text(encoding="utf-8")
+            for m in re.finditer(r'"((?:CHATVAULT|WECHAT|ONEBOT)_[A-Z0-9_]+)"', text):
+                found.add(m.group(1))
     for py in sorted((PROJECT_ROOT / "src" / "chatvault_mcp").rglob("*.py")):
         text = py.read_text(encoding="utf-8")
         tree = ast.parse(text)

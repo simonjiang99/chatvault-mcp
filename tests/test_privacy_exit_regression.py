@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import closing
+from datetime import datetime, timezone
 import hashlib
 import io
 import json
@@ -254,6 +255,7 @@ COVERED_SOCIAL_METHODS: Set[str] = {
 }
 
 COVERED_CLI_READ_COMMANDS: Set[str] = {
+    "archive export",
     "calls",
     "context",
     "crm",
@@ -266,6 +268,7 @@ COVERED_CLI_READ_COMMANDS: Set[str] = {
     "favorites",
     "find",
     "graph",
+    "group-digest",
     "index",
     "info",
     "open-loops",
@@ -283,7 +286,12 @@ COVERED_CLI_READ_COMMANDS: Set[str] = {
 
 NON_READ_CLI_COMMANDS: Dict[str, str] = {
     "api": "long-running HTTP server",
+    "archive verify": "verifies an already-exported archive directory without reading account databases",
     "call-assistant": "live virtual-audio call assistant",
+    "call-control approve": "approve a simulated call in an explicit sandbox",
+    "call-control mcp": "synthetic call sandbox stdio server",
+    "call-control preview": "queue a synthetic call without account access",
+    "call-control status": "read a synthetic attempt receipt only",
     "companion client-config": "client config snippet generator",
     "companion desk": "desktop companion RPC admin",
     "companion desktop": "macOS desktop window launcher",
@@ -999,6 +1007,11 @@ def test_cli_read_and_report_clean_exits(corpus: PrivacyCorpus, tmp_path: Path):
         ("calls", ["calls", "--days", "30", "--config", cfg, "--json"], ()),
         ("crm", ["crm", "--config", cfg, "--json"], ()),
         ("doctor", ["doctor", "--config", cfg, "--json"], ()),
+        ("group-digest", [
+            "group-digest", "--config", cfg, "--group", VISIBLE_GROUP,
+            "--date", datetime.fromtimestamp(corpus.base_ts + 300, timezone.utc).date().isoformat(),
+            "--timezone", "UTC", "--status-file", str(tmp_path / "sync.status"),
+        ], ()),
         ("info", ["info", "--config", cfg], ()),
         ("open-loops", ["open-loops", "--days", "30", "--config", cfg, "--json"], ()),
         ("resolve_hid", ["resolve", CANARY_TOKENS["nick_user"], "--config", cfg, "--json"], (CANARY_TOKENS["nick_user"],)),

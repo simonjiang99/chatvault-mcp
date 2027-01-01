@@ -3,22 +3,123 @@
 [简体中文](README.md) | **English**
 
 [![License: GPL-3.0](https://img.shields.io/badge/License-GPL--3.0-blue.svg)](https://www.gnu.org/licenses/gpl-3.0)
-[![Python: >=3.10](https://img.shields.io/badge/python-3.10%2B-blue)](https://www.python.org/)
 [![Platform](https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%2F%20Linux%20in%20testing-lightgrey)](#platform-and-version-support)
-[![MCP tools 50/40](https://img.shields.io/badge/MCP%20tools-50%20%2F%2040-success)](docs/TOOLS.md)
 [![LINUX DO](https://img.shields.io/badge/Community-LINUX%20DO-1c1c1e)](https://linux.do/)
 
-**Ask Claude, Codex or Cursor to find a quote, summarise a group chat or list your follow-ups.** ChatVault indexes and searches Desktop Chat 4.x history on your computer without telemetry. Your AI sees the results it requests. A cloud model may receive those results off-device.
+**Ask Claude, Codex or Cursor to find a quote, summarise a group chat or list your follow-ups.**
 
-[Connect your own chats](#install) · [Features](#features) · [Platform and version support](#platform-and-version-support)
+For Desktop Chat 4.x. Search runs on your computer with no telemetry and leaves your original messages untouched. A cloud model may receive the results your AI looks up.
 
-- **Your data stays on your machine:** ChatVault reads a local SQLCipher 4 copy with a key held by the local client or supplied by you, then indexes and searches it locally, with no telemetry. The AI you connect sees what it looks up, so whether that leaves your machine depends on your model.
-- **Read-only by default, with every feature included:** the default package keeps all features. Daily queries read the local snapshot and existing keys without touching the client process; only an explicit `keys` command reads process memory or attaches a debugger. ChatVault does not inject code, intercept traffic or change the chat client or its original data. Sending messages is something you turn on. For the most conservative setup, import a chat ZIP or use a key you supply against an existing snapshot.
-- **Built for macOS** (client 4.0 / 4.1 / 4.2). Windows and Linux are still in testing: live key extraction and core sync have been verified on a real client, while other features remain mostly synthetic-tested.
+![Demo: an AI assistant answers questions with quotes, promises and group decisions from ChatVault's sample chats](https://raw.githubusercontent.com/Popcornnnnnnnn/chatvault-mcp/main/.github/readme/demo-en.gif)
 
-Unofficial open-source project, not affiliated with Tencent; all trademarks belong to their respective owners. Before use, read the [disclaimer](DISCLAIMER.md): provided as is, at your own risk. See [docs/SAFETY.md](docs/SAFETY.md) for the data scope, key access methods and account-safety notes.
+[Install](#install) · [Will it work on my computer?](#will-it-work-on-my-computer) · [Try the demo](#try-the-demo-data-first) · [Features](#features) · [Privacy and safety](#privacy-and-safety)
+
+## Will it work on my computer?
+
+| System | Status | Notes |
+| --- | --- | --- |
+| macOS | Supported | Primary platform, client 4.0 / 4.1 / 4.2 |
+| Windows | In testing | Key access and core sync verified (Windows 11 ARM64, 4.2.2) |
+| Linux | In testing | Key access and core sync verified (Ubuntu 24.04 arm64, 4.1.13) |
+
+Other Windows and Linux features are mostly tested with synthetic data. ChatVault only reads history already stored on this computer. First-time setup usually needs the local database key, and whether that works depends on your system and client version. See [platform and version support](#platform-and-version-support). If the key is unavailable, you can import a chat ZIP or supply your own key.
+
+## Install
+
+### Let your AI set it up (recommended)
+
+On **macOS**, paste this into Claude Code, Codex, Cursor or Antigravity. On Windows or Linux, check [the table above](#will-it-work-on-my-computer) first.
+
+```text
+Follow https://raw.githubusercontent.com/Popcornnnnnnnn/chatvault-mcp/main/skills/chatvault-mcp-setup/SKILL.md
+Inspect my Mac and installed version read-only. Ask before making changes. Preserve existing MCP
+settings and use chatvault as a separate server with --read-only --toolsets triage. Leave sending off.
+Verify the connection and report only the conversation count and sync status. Keep messages private.
+```
+
+If you also use the demo, select `chatvault` for your own conversations. ChatVault leaves the original messages untouched. Sending requires separate configuration.
+
+### Install it yourself
+
+```bash
+brew install Popcornnnnnnnn/tap/chatvault-mcp
+chatvault-mcp setup --onboard
+```
+
+On the source device, select one local account, a forwarded ZIP or the synthetic demo. For a local account, the wizard checks existing credentials first. If needed, supply only the path to an authorized local `keys.json`. Keep system protections enabled and never paste or transfer keys. Use `chatvault-mcp setup --onboard --json` to check the saved account or ZIP without changing it. Use `chatvault-mcp setup --revoke` to revoke that grant while keeping local files. The demo leaves your selection intact. Check it separately with `chatvault-mcp setup --demo --verify`. See [local source authorization](docs/CONFIG.md#local-source-authorization).
+
+`uv tool install popcornnn-chatvault-mcp` works too. Permissions, common commands and client configuration are in the collapsed section below.
+
+<details>
+<summary><strong>Agent Skills and plugins</strong></summary>
+
+Skills provide instructions. The plugin also registers an MCP server with 40 core tools, including actions that can change state. For read-only queries, use the read-only configuration above.
+
+- Skills: `npx skills add Popcornnnnnnnn/chatvault-mcp`
+- Claude Code plugin: `claude plugin install chatvault-mcp --marketplace Popcornnnnnnnn/chatvault-mcp`
+- Antigravity plugin (local clone): `agy plugin install ./plugins/chatvault-mcp`
+
+</details>
+
+<details>
+<summary><strong>Manual install, quick-start commands, and minimal MCP config</strong></summary>
+
+### Prerequisites and install
+
+- On macOS, your terminal or IDE may need **Full Disk Access** under **System Settings → Privacy & Security** to read local chat history. Run `chatvault-mcp doctor` to check first. See the [configuration guide](docs/CONFIG.md).
+- As an alternative to Homebrew or uv, run `pip install popcornnn-chatvault-mcp` in a Python 3.10+ virtual environment.
+- Update with `chatvault-mcp upgrade`. Set `CHATVAULT_MCP_NO_UPDATE_CHECK=1` to disable daily interactive update checks.
+
+### Core CLI commands
+
+```bash
+chatvault-mcp doctor                                           # check permissions, data availability and bridge health
+chatvault-mcp setup --interactive                              # guided MCP client setup, with optional source selection and outbound bridge
+chatvault-mcp setup --verify                                   # read-only local query, account match, text, dates and media sample
+chatvault-mcp setup --client claude-desktop --read-only --toolsets triage --print  # preview a read-only entry with 10 tools. Replace --print with --write to update a JSON client after review
+chatvault-mcp sync --watch --core-only                         # continuous kqueue incremental sync
+chatvault-mcp recall --interval 2.0                            # dual-signal anti-recall monitor and local archive
+chatvault-mcp daemon install                                   # install KeepAlive macOS LaunchAgent
+chatvault-mcp index --chats --images --files --embed           # build FTS5 + loopback vector index
+chatvault-mcp find "reimbursement" --semantic                  # hybrid RRF lexical + semantic search
+chatvault-mcp dossier "Alice"                                  # offline pre-meeting contact dossier
+chatvault-mcp open-loops --days 14                             # unanswered DMs, @mentions, and open commitments
+chatvault-mcp timeline --limit 50 --redact                     # cross-session timeline with PII redaction
+chatvault-mcp import-zip ./chat-export.zip --json              # import a merged-forward ZIP
+chatvault-mcp report daily --days 7 --redact -o digest.html    # interactive offline HTML report
+chatvault-mcp export obsidian --session wxid_alice -o vault    # private Obsidian Markdown export (0600/0700)
+chatvault-mcp send filehelper "Draft note" --stage             # 4.2+ default: stage draft without pressing Send
+chatvault-mcp companion session-counts --config source.json    # inode-pinned read-only session totals
+chatvault-mcp maintenance diagnose                             # account-free startup and package check
+chatvault-mcp maintenance isolation a.json b.json --strict     # verify disjoint multi-account storage paths
+chatvault-mcp mcp --transport stdio --core-only                # FastMCP stdio server (40 core tools; omit --core-only for 50)
+chatvault-mcp serve --mode all --port 8300 --mcp-port 8301     # REST API (:8300) + FastMCP SSE (:8301)
+```
+
+**Read on another computer.** Export and verification require a POSIX system such as macOS or Linux. Run `chatvault-mcp archive export --session wxid_alice --since 2026-12-01 -o review` on a readable local snapshot. Copy the whole directory with private permissions intact, run `chatvault-mcp archive verify review` and open `review/index.html` in a browser. Use the browser’s Find command to locate a contract in the newest-first attachment list. Verification can pass with missing or unknown attachments, including unchecked items inside merged forwards. Original files and previews are labeled separately. The archive is unencrypted and attachments are unredacted. No recovery or write-back. See [portable archives](docs/MEDIA_JOBS.md#portable-offline-archive).
+
+### Minimal MCP client config
+
+Use this for your own chats after installing `chatvault-mcp`, configuring your account and completing the first sync. The client must be able to find the executable.
+
+```json
+{
+  "mcpServers": {
+    "chatvault": { "command": "chatvault-mcp", "args": ["mcp", "--transport", "stdio", "--read-only", "--toolsets", "triage"] }
+  }
+}
+```
+
+For REST bearer tokens, environment variables (`CHATVAULT_*` with legacy fallback), MCP API compatibility details, and per-client snippets, see [docs/CONFIG.md](docs/CONFIG.md).
+
+</details>
 
 ## Try the demo data first
+
+No login, key or personal chats needed. Give the prompt below to your AI to reproduce the demo above.
+
+<details>
+<summary><strong>Show the steps</strong></summary>
 
 Paste this into an agent that can configure MCP. The demo runs without a chat account, database key or access to your own messages.
 
@@ -37,8 +138,7 @@ we're going to discuss. Quote the original message.
 
 **Want to check locally first?** On 0.10.0 or newer, run `chatvault-mcp demo --check` to start a temporary read-only MCP server, confirm sending is disabled and find Alice’s meeting. Expect 10 read-only tools and 3 conversations. The check cleans up the temporary data and leaves client settings alone. [Troubleshoot the first connection](docs/CONFIG.md#first-connection)
 
-<details>
-<summary>Configure the demo manually in a client that uses mcpServers</summary>
+### Configure the demo manually in a client that uses mcpServers
 
 Install [uv](https://docs.astral.sh/uv/), add the `chatvault-demo` entry to your existing settings and reconnect the MCP server. The client starts the stdio process. If you run the command in a terminal, it waits for client input.
 
@@ -61,15 +161,14 @@ This example uses [PyPI 0.13.0](https://pypi.org/project/popcornnn-chatvault-mcp
 
 ## Features
 
-This list covers MCP tools, CLI commands and optional components. Opt-in features are off by default. Features marked **0.10.0** are available since 0.10.0, and the demo above uses the PyPI 0.13.0 package. If you installed the CLI, check `chatvault-mcp --version` and the [changelog](CHANGELOG.md). Available options can differ between versions; check the command’s `--help`.
-
 Once you've connected your own chats, try asking:
 
 > - Which messages haven't I replied to today? Put the important ones first.
 > - Who mentioned the expense report last month? Show me the exact words and the context.
 > - This group had 300 messages today. Summarise the decisions and what I need to do.
 
-### Chat history
+<details>
+<summary><strong>Chat history</strong></summary>
 
 | Feature | What it does |
 | --- | --- |
@@ -79,11 +178,14 @@ Once you've connected your own chats, try asking:
 | **Unread triage** | Summarise unread chats with a preview of recent messages |
 | **Timeline** | See every chat in one chronological view |
 | **Recalled messages** (opt-in) | With the watcher running beforehand, recalled messages are kept locally and shown in their original place in reads and exports |
-| **Message cards** | Read transfers, red packets, mini programs, links, group announcements, pats and merged forwards |
-| **Service accounts** (opt-in) | Read and search template cards such as payment and delivery notices, and article pushes |
+| **Message cards** | Read transfers, red packets, links, group announcements, pats and merged forwards. Search and export mini-program card metadata (subtypes 33, 36, 40 and 44). ChatVault never launches or opens the mini program |
+| **Service accounts** | Read and search template cards such as payment and delivery notices, and article pushes by default. Set `CHATVAULT_INCLUDE_BIZ_MESSAGES=0` in both sync and reader processes to disable |
 | **ZIP import** | Import merged-forward ZIP files exported by the client and search them without a database key |
 
-### Images, voice and files
+</details>
+
+<details>
+<summary><strong>Images, voice and files</strong></summary>
 
 | Feature | What it does |
 | --- | --- |
@@ -94,7 +196,10 @@ Once you've connected your own chats, try asking:
 | **File contents** | Extract text from PDF, Office and text files |
 | **Media export** | Export images, voice, video and files already cached on your machine |
 
-### Moments, favorites and groups
+</details>
+
+<details>
+<summary><strong>Moments, favorites and groups</strong></summary>
 
 | Feature | What it does |
 | --- | --- |
@@ -106,7 +211,10 @@ Once you've connected your own chats, try asking:
 | **Friend requests** (opt-in) | Look up requests you received and sent |
 | **Call records** | List voice and video calls, or only the missed ones |
 
-### People and follow-ups
+</details>
+
+<details>
+<summary><strong>People and follow-ups</strong></summary>
 
 | Feature | What it does |
 | --- | --- |
@@ -116,7 +224,10 @@ Once you've connected your own chats, try asking:
 | [Local memory graph](docs/MEMORY_GRAPH.md) (0.10.0) | Index people, groups and topics from a local snapshot. MCP access is opt-in |
 | **Open loops** | Find unanswered direct messages, group mentions and promises not yet kept |
 
-### Automation and export
+</details>
+
+<details>
+<summary><strong>Automation and export</strong></summary>
 
 | Feature | What it does |
 | --- | --- |
@@ -131,7 +242,10 @@ Once you've connected your own chats, try asking:
 | **Auto-reply** (opt-in) | Reply by your own rules, with an allowlist, rate limits and a review queue |
 | **Call assistant** (macOS, 0.10.0) | Answer manually and let AI respond. Follow both sides live (`--view`) or save transcripts locally (`--save-transcript`, off by default). The default silent route needs a separate driver. [Check audio first](docs/SILENT_AUDIO.md#macos-silent-audio-check). The default engine runs locally. Optional GPT-Live sends audio to OpenAI and incurs charges. Inform callers and obtain consent as required. [Setup and costs](docs/TOOLS.md#call-assistant-on-macos) |
 
-### Privacy and integration
+</details>
+
+<details>
+<summary><strong>Privacy and integration</strong></summary>
 
 | Feature | What it does |
 | --- | --- |
@@ -146,93 +260,33 @@ Once you've connected your own chats, try asking:
 
 See the [tool reference](docs/TOOLS.md) and [configuration guide](docs/CONFIG.md) for parameters and how to turn features on.
 
-## Install
+</details>
 
-### Let your AI set it up (recommended)
+This list covers MCP tools, CLI commands and optional components. Opt-in features are off by default. Features marked **0.10.0** are available since 0.10.0, and the demo above uses the PyPI 0.13.0 package. If you installed the CLI, check `chatvault-mcp --version` and the [changelog](CHANGELOG.md). Available options can differ between versions; check the command’s `--help`.
 
-On **macOS**, paste this into Claude Code, Codex, Cursor or Antigravity. Windows and Linux are in testing. Check [platform and version support](#platform-and-version-support) first.
+## Privacy and safety
 
-```text
-Follow https://raw.githubusercontent.com/Popcornnnnnnnn/chatvault-mcp/main/skills/chatvault-mcp-setup/SKILL.md
-Inspect my Mac and installed version read-only. Ask before making changes. Preserve existing MCP
-settings and use chatvault as a separate server with --read-only --toolsets triage. Leave sending off.
-Verify the connection and report only the conversation count and sync status. Keep messages private.
-```
-
-If you also use the demo, select `chatvault` for your own conversations. ChatVault leaves the original messages untouched. Sending requires separate configuration.
-
-### Install it yourself
-
-```bash
-brew install Popcornnnnnnnn/tap/chatvault-mcp
-chatvault-mcp setup --interactive
-```
-
-`uv tool install popcornnn-chatvault-mcp` works too. Permissions, common commands and client configuration are in the collapsed section below.
-
-### Agent Skills and plugins
-
-Skills provide instructions. The plugin also registers an MCP server with 40 core tools, including actions that can change state. For read-only queries, use the read-only configuration above.
-
-- Skills: `npx skills add Popcornnnnnnnn/chatvault-mcp`
-- Claude Code plugin: `claude plugin install chatvault-mcp --marketplace Popcornnnnnnnn/chatvault-mcp`
-- Antigravity plugin (local clone): `agy plugin install ./plugins/chatvault-mcp`
+- **Local search:** Indexing and search happen on your computer. The AI you connect sees what it looks up, and a cloud model may receive those results off-device.
+- **Daily queries leave the client alone:** Only an explicit `keys` command may read the client process. ChatVault does not inject code, capture traffic or rewrite your original messages.
+- **Use at your own risk:** There is no guarantee your account won't be restricted. Start with demo data or a secondary account.
 
 <details>
-<summary><strong>Manual install, quick-start commands, and minimal MCP config</strong></summary>
+<summary><strong>Full details</strong></summary>
 
-### Prerequisites and install
-
-- On macOS, your terminal or IDE may need **Full Disk Access** under **System Settings → Privacy & Security** to read local chat history. Run `chatvault-mcp doctor` to check first. See the [configuration guide](docs/CONFIG.md).
-- As an alternative to Homebrew or uv, run `pip install popcornnn-chatvault-mcp` in a Python 3.10+ virtual environment.
-- Update with `chatvault-mcp upgrade`. Set `CHATVAULT_MCP_NO_UPDATE_CHECK=1` to disable daily interactive update checks.
-
-### Core CLI commands
-
-```bash
-chatvault-mcp doctor                                           # check permissions, data availability and bridge health
-chatvault-mcp setup --interactive                              # guided onboarding + --verify + optional iLink bridge
-chatvault-mcp setup --client claude-desktop --read-only --toolsets triage --print  # preview a read-only entry with 10 tools. Replace --print with --write to update a JSON client after review
-chatvault-mcp sync --watch --core-only                         # continuous kqueue incremental sync
-chatvault-mcp recall --interval 2.0                            # dual-signal anti-recall monitor and local archive
-chatvault-mcp daemon install                                   # install KeepAlive macOS LaunchAgent
-chatvault-mcp index --chats --images --files --embed           # build FTS5 + loopback vector index
-chatvault-mcp find "reimbursement" --semantic                  # hybrid RRF lexical + semantic search
-chatvault-mcp dossier "Alice"                                  # offline pre-meeting contact dossier
-chatvault-mcp open-loops --days 14                             # unanswered DMs, @mentions, and open commitments
-chatvault-mcp timeline --limit 50 --redact                     # cross-session timeline with PII redaction
-chatvault-mcp import-zip ./chat-export.zip --json              # import a merged-forward ZIP
-chatvault-mcp report daily --days 7 --redact -o digest.html    # interactive offline HTML report
-chatvault-mcp export obsidian --session wxid_alice -o vault    # private Obsidian Markdown export (0600/0700)
-chatvault-mcp send filehelper "Draft note" --stage             # 4.2+ default: stage draft without pressing Send
-chatvault-mcp companion session-counts --config source.json    # inode-pinned read-only session totals
-chatvault-mcp maintenance diagnose                             # account-free startup and package check
-chatvault-mcp maintenance isolation a.json b.json --strict     # verify disjoint multi-account storage paths
-chatvault-mcp mcp --transport stdio --core-only                # FastMCP stdio server (40 core tools; omit --core-only for 50)
-chatvault-mcp serve --mode all --port 8300 --mcp-port 8301     # REST API (:8300) + FastMCP SSE (:8301)
-```
-
-### Minimal MCP client config
-
-Use this for your own chats after installing `chatvault-mcp`, configuring your account and completing the first sync. The client must be able to find the executable.
-
-```json
-{
-  "mcpServers": {
-    "chatvault": { "command": "chatvault-mcp", "args": ["mcp", "--transport", "stdio", "--read-only", "--toolsets", "triage"] }
-  }
-}
-```
-
-For REST bearer tokens, environment variables (`CHATVAULT_*` with legacy fallback), MCP API compatibility details, and per-client snippets, see [docs/CONFIG.md](docs/CONFIG.md).
+- **Your data stays on your machine:** ChatVault reads a local SQLCipher 4 copy with a key held by the local client or supplied by you, then indexes and searches it locally, with no telemetry. The AI you connect sees what it looks up, so whether that leaves your machine depends on your model.
+- **Read-only by default, with every feature included:** the default package keeps all features. Daily queries read the local snapshot and existing keys without touching the client process; only an explicit `keys` command reads process memory or attaches a debugger. ChatVault does not inject code, intercept traffic or change the chat client or its original data. Sending messages is something you turn on. For the most conservative setup, import a chat ZIP or use a key you supply against an existing snapshot.
+- **Built for macOS** (client 4.0 / 4.1 / 4.2). Windows and Linux are still in testing: live key extraction and core sync have been verified on a real client, while other features remain mostly synthetic-tested.
 
 </details>
 
+Unofficial open-source project, not affiliated with Tencent; all trademarks belong to their respective owners. Before use, read the [disclaimer](DISCLAIMER.md): provided as is, at your own risk. See [docs/SAFETY.md](docs/SAFETY.md) for the data scope, key access methods and account-safety notes.
+
 ## Platform and version support
 
-**macOS is the primary platform.** Windows and Linux are in testing. Version 0.10.0 and later include verified live key extraction and core sync on Windows and Linux; you can also supply your own authorised key, use the demo or import a chat ZIP.
+<details>
+<summary><strong>Show tested versions, the feature matrix and Windows background sync</strong></summary>
 
-**Windows and Linux are still in testing, but live key extraction and core sync have been verified on a real desktop client.**
+**macOS is the primary platform.** Windows and Linux are in testing. Version 0.10.0 and later include verified live key extraction and core sync on Windows and Linux; you can also supply your own authorised key, use the demo or import a chat ZIP.
 
 The [compatibility record](docs/KEY_COMPATIBILITY.md) covers these **`main` checks**:
 
@@ -263,6 +317,8 @@ The task starts immediately and at sign-in. A one-minute schedule restarts missi
 Use `daemon task status --json` for process state, `daemon task stop` to disable automatic starts, and repeat install to resume.
 Use `daemon task uninstall` before changing configuration paths or removing Python. Add the same `--label` to each command for separate accounts.
 
+</details>
+
 ## Not supported
 
 - **Changing the chat client:** By default ChatVault does not inject code, patch the client, intercept traffic or rewrite original data. Recalled messages therefore appear in ChatVault results, not in the client window. The optional experimental `shadow` key path launches a temporary client copy; see the [safety notes](docs/SAFETY.md).
@@ -271,6 +327,9 @@ Use `daemon task uninstall` before changing configuration paths or removing Pyth
 - **Bypassing system protection:** If the system or the client does not allow reading the key, leave that protection on. You can still import a ZIP or use the demo data.
 
 ## Multi-account isolation
+
+<details>
+<summary><strong>Show multi-account details</strong></summary>
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/multi-account-en-dark.svg">
@@ -281,7 +340,12 @@ Use `daemon task uninstall` before changing configuration paths or removing Pyth
 - **Fail-closed verification**: `chatvault-mcp maintenance isolation` blocks overlapping storage paths, and `chatvault-mcp companion session-counts` pins source device/inode identities and rejects crossed snapshots with `snapshot_mismatch`.
 - On macOS, background sync uses `kqueue`. Each account can have its own iLink Bot bridge.
 
+</details>
+
 ## Architecture
+
+<details>
+<summary><strong>Show the architecture diagram</strong></summary>
 
 ChatVault uses the local key to read the client's local SQLCipher 4 databases into a readable copy on your machine, searches and indexes that copy, and serves the results over MCP, REST or the command line. Reading uses a built-in pure-Python SQLCipher 4 implementation.
 
@@ -289,6 +353,8 @@ ChatVault uses the local key to read the client's local SQLCipher 4 databases in
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/architecture-en-dark.svg">
   <img alt="ChatVault MCP architecture" src="docs/assets/architecture-en-light.svg">
 </picture>
+
+</details>
 
 ## Documentation
 
@@ -310,4 +376,4 @@ ChatVault uses the local key to read the client's local SQLCipher 4 databases in
 | Capability roadmap (P0 to P7), multi-account boundaries, and live evidence log | [docs/ROADMAP.md](docs/ROADMAP.md) · [docs/PROGRESS.md](docs/PROGRESS.md) |
 | Agent skill workflows (`npx skills add Popcornnnnnnnn/chatvault-mcp`) | [skills/chatvault-mcp/SKILL.md](skills/chatvault-mcp/SKILL.md) |
 
-Licensed under [GPL-3.0-or-later](LICENSE) with the [disclaimer](DISCLAIMER.md). Unofficial project, not affiliated with Tencent or its affiliates; all trademarks belong to their respective owners. Community: [LINUX DO](https://linux.do/).
+Licensed under [GPL-3.0-or-later](LICENSE) with the [disclaimer](DISCLAIMER.md). Unofficial project, not affiliated with Tencent or its affiliates; all trademarks belong to their respective owners. Community: [LINUX DO](https://linux.do/) ([discussion](https://linux.do/t/topic/3439466)).

@@ -23,6 +23,7 @@ import hashlib
 import html
 import os
 from chatvault_mcp.env import get_env_raw
+from chatvault_mcp.mini_program import MINI_PROGRAM_APP_TYPES, is_mini_program_appmsg
 import re
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Tuple, Union
 import unicodedata
@@ -68,7 +69,10 @@ _INVALID_XML = re.compile(
     r"|<\?xml\s[^?]*\?>", re.I,
 )
 _NOTICE_APP_RE = re.compile(r"<patinfo\b|<type>\s*(?:<!\[CDATA\[)?(?:62|87|2000|2001)(?:\]\]>)?\s*<", re.I)
-_MINI_PROGRAM_RE = re.compile(r"<type>\s*(?:<!\[CDATA\[)?(?:33|36)(?:\]\]>)?\s*<", re.I)
+_MINI_PROGRAM_RE = re.compile(
+    r"<type>\s*(?:<!\[CDATA\[)?(?:33|36|40|44)(?:\]\]>)?\s*<|<weappinfo\b", re.I
+)
+_MINI_PROGRAM_SUBTYPES = tuple(sorted(MINI_PROGRAM_APP_TYPES))
 _NOTICE_QUOTED_RE = re.compile('"([^"]*)"|「([^」]*)」|“([^”]*)”')
 _NOTICE_LIST_RE = re.compile("[、,]")
 _NOTICE_TAG_RE = re.compile(r"</?\w[^>]*>")
@@ -134,18 +138,19 @@ class MiniProgramPreview(str):
 def mini_program_sources(root: Element, subtype: Any = 0) -> tuple[str, ...] | None:
     """Only direct source fields identify an author. Share text and page parameters do not."""
     app = root if root.tag == "appmsg" else root.find(".//appmsg")
-    if app is None or (app.findtext("type", "").strip() or str(subtype)) not in ("33", "36"):
+    if app is None or not is_mini_program_appmsg(root, subtype):
         return None
     parents = (root, app) if root is not app else (app,)
-    return tuple(
+    sources = (
         strip_invisible_controls(child.text).strip()
-        for parent in (*parents, *app.findall("weappinfo"))
+        for parent in (*parents, *app.findall(".//weappinfo"))
         for child in parent
         if child.text and (
             child.tag in ("fromusername", "sourceusername", "sourceusr", "fromusr")
             or parent.tag == "weappinfo" and child.tag == "username"
         )
     )
+    return tuple(dict.fromkeys(uid for uid in sources if uid))
 
 
 def _forward_sources(node: Element) -> tuple[list[str], list[str], list[str]]:
@@ -1020,9 +1025,32 @@ class PrivacyPolicy:
         out = dict(msg)
         content = out.get("content")
         source = content.source if isinstance(content, (ForwardPreview, CardPreview, QuotePreview)) else content
+        # Only confirmed mini programs use source IDs instead of a whole-card check.
+        source_ids = None
+        if isinstance(content, MiniProgramPreview):
+            source_ids = content.source_ids
+        elif (
+            out.get("type") in (49, "49", None)
+            and isinstance(content, str)
+            and not isinstance(content, (ForwardPreview, QuotePreview))
+            and (
+                str(out.get("sub_type")) in _MINI_PROGRAM_SUBTYPES
+                or out.get("sub_type") in (None, 0, "0") and _MINI_PROGRAM_RE.search(source)
+                or out.get("sub_type") in (5, "5") and "<mmreader" in source and "<weappinfo" in source
+            )
+        ):
+            try:
+                source_ids = mini_program_sources(_parse_envelope(source), out.get("sub_type"))
+            except (ParseError, ExpatError, ValueError, RecursionError):
+                return None
         # A restored message inherits the revoke row's label, not its source.
         shard = None if msg.get("restored_from_recall") else msg.get("shard")
-        if not is_regular_message_shard(shard) and isinstance(source, str) and "<mmreader" in source.lower():
+        if (
+            not is_regular_message_shard(shard)
+            and isinstance(source, str)
+            and "<mmreader" in source.lower()
+            and source_ids is None
+        ):
             if self._card_hidden(source, meta_lookup, name_index, sid):
                 return None
         elif "template_fields" in msg or "articles" in msg:
@@ -1174,24 +1202,12 @@ class PrivacyPolicy:
                     if "snippet" in sanitized and isinstance(sanitized.get("snippet"), str):
                         sanitized["snippet"] = "撤回了一条消息"
                     return sanitized
-        # Judge the original XML, so a compact card gives the same answer as the raw message.
-        source = content.source if isinstance(content, (CardPreview, NoticePreview)) else str(content or "")
-        source_ids = None
-        if isinstance(content, MiniProgramPreview):
-            source_ids = content.source_ids
-        elif out.get("type") in (49, "49", None) and isinstance(content, str) and (
-            str(out.get("sub_type")) in ("33", "36")
-            or out.get("sub_type") in (None, 0, "0") and _MINI_PROGRAM_RE.search(source)
-        ):
-            try:
-                source_ids = mini_program_sources(_parse_envelope(source), out.get("sub_type"))
-            except (ParseError, ExpatError, ValueError, RecursionError):
-                return None
         if source_ids is not None:
             if any(self._is_person_excluded(uid, "", meta_lookup, name_index, sid) for uid in source_ids):
                 return None
             return out
 
+        source = content.source if isinstance(content, (CardPreview, NoticePreview)) else str(content or "")
         is_notice = (
             isinstance(content, NoticePreview) or str(out.get("sub_type")) in ("62", "87", "2000", "2001")
             or str(out.get("type")) != "1" and _NOTICE_APP_RE.search(source)

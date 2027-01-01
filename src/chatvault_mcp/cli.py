@@ -278,6 +278,8 @@ def _shadow_diagnostic_hint(code: str) -> str:
         "permission_denied": "macOS debugging restrictions blocked LLDB attach. Keep SIP and protections enabled, then use a supplied key or `chatvault-mcp import-zip <archive.zip>`; `chatvault-mcp keys --discover-external` can help locate one.",
         "timeout": "The shadow client did not finish before the timeout. Retry while the client is idle, or use a supplied key or `chatvault-mcp import-zip <archive.zip>`.",
         "debugger_failed": "LLDB or the shadow client exited before capture. Retry, try `chatvault-mcp keys --method vm` if permissions allow, or use a supplied key or `chatvault-mcp import-zip <archive.zip>`.",
+        "client_exited": "The shadow client exited before capture. Quit desktop WeChat completely and retry `chatvault-mcp keys --shadow-bootstrap`, or use a supplied key or `chatvault-mcp import-zip <archive.zip>`.",
+        "desktop_wechat_running": "Desktop WeChat was running and the shadow copy exited before capture. Quit desktop WeChat completely, confirm it is no longer running, and retry `chatvault-mcp keys --shadow-bootstrap`; or use a supplied key or `chatvault-mcp import-zip <archive.zip>`.",
         "invalid_wechat_bundle": "The client app bundle could not be read. Check `--wechat-app`, or use a supplied key or `chatvault-mcp import-zip <archive.zip>`.",
         "missing_bundled_wechat_dylib": "The client bundle lacks its bundled dylib. Repair or update the client, or use a supplied key or `chatvault-mcp import-zip <archive.zip>`.",
         "unsupported_wxld_layout": "This client bundle layout is not supported by shadow bootstrap. Try `chatvault-mcp keys --method vm` or use a supplied key or `chatvault-mcp import-zip <archive.zip>`.",
@@ -1243,7 +1245,7 @@ _MCP_READ_ONLY_HELP = (
 @click.option("--media-tools", is_flag=True, help="Enable scoped private media jobs for an initialized stdio profile")
 @click.option("--action-sandbox", is_flag=True, help="Simulate actions in an explicit synthetic stdio profile only")
 @click.option("--social-tools", is_flag=True, help="Read an authorized directory, groups, Moments and notes over stdio")
-@click.option("--social-sandbox", is_flag=True, help="Include social tools and synthetic rehearsals over stdio")
+@click.option("--social-sandbox", is_flag=True, help="Enable social actions (command adapter can change WeChat)")
 @click.option("--desktop-tools", is_flag=True, help="Include read-only desktop tools for an initialized stdio profile")
 @click.option("--companion", type=click.Path(dir_okay=False, path_type=Path), help="Absolute path to a trusted Swift Companion")
 @click.option(
@@ -1574,7 +1576,7 @@ def mcp(
 @click.option("--api-url", default=None, help="Optional HTTP send adapter URL (overrides CHATVAULT_SEND_API)")
 @click.option("--ledger", type=click.Path(), default=None, help="Optional outbound SQLite ledger path")
 @click.option("--allow-target", "allowed_targets", multiple=True, help="Restrict outbound sending to listed target(s)")
-@click.option("--stage", "--draft-only", "draft_only", is_flag=True, default=False, help="Stage draft in WeChat composer via adapter without clicking Send")
+@click.option("--stage", "--draft-only", "draft_only", is_flag=True, default=None, help="Stage draft in WeChat composer via adapter without clicking Send")
 @click.option("--display-name", default=None, help="Optional UI display name hint for send-bridge header verification")
 @click.option("--config", "-c", type=click.Path(dir_okay=False), default=None, help="Path to config.json file")
 @click.pass_context
@@ -1586,7 +1588,7 @@ def send(
     api_url: str | None,
     ledger: str | None,
     allowed_targets: tuple[str, ...],
-    draft_only: bool,
+    draft_only: bool | None,
     display_name: str | None,
     config: str | None,
 ) -> None:
@@ -3720,6 +3722,77 @@ def calls_cmd(
         )
 
 
+@main.group("call-control")
+@click.option("--sandbox", required=True, type=click.Path(file_okay=False, path_type=Path),
+              help="Private directory for durable call attempts.")
+@click.option("--adapter-cmd", metavar="COMMAND", envvar="CHATVAULT_CALL_ADAPTER_CMD", show_envvar=True,
+              help="Trusted local call helper for CLI operations. Approval can place a real call.")
+@click.pass_context
+def call_control(ctx: click.Context, sandbox: Path, adapter_cmd: str | None) -> None:
+    """Preview and approve outbound voice calls. Offline simulation by default. JSON output."""
+    from chatvault_mcp.voice.command import CommandAdapter
+    from chatvault_mcp.voice.control import CallControl
+
+    if ctx.invoked_subcommand == "mcp":
+        if ctx.get_parameter_source("adapter_cmd") == click.core.ParameterSource.COMMANDLINE:
+            raise click.UsageError("The call-control MCP server supports simulation only.")
+        adapter_cmd = None
+    try:
+        adapter = CommandAdapter(adapter_cmd) if adapter_cmd is not None else None
+    except (OSError, ValueError):
+        raise click.UsageError("Invalid call adapter command.") from None
+    ctx.obj = CallControl(sandbox=sandbox, adapter=adapter)
+
+
+def _call_receipt(method, **kwargs) -> None:
+    from chatvault_mcp.voice.control import CallError
+
+    try:
+        result = method(**kwargs)
+    except CallError as exc:
+        raise click.ClickException(str(exc)) from None
+    except (OSError, ValueError):
+        raise click.ClickException("Call receipt unavailable. Inspect the original attempt key.") from None
+    click.echo(json.dumps(result))
+
+
+@call_control.command("preview")
+@click.option("--key", "attempt_key", required=True)
+@click.option("--target", required=True, help="Exact contact ID or unique name.")
+@click.option("--hangup-after", type=click.IntRange(1, 3600), help="Request a timeout in connected seconds.")
+@click.pass_obj
+def call_preview(control, **kwargs) -> None:
+    """Queue a verified target without dialing."""
+    _call_receipt(control.preview, **kwargs)
+
+
+@call_control.command("approve")
+@click.option("--key", "attempt_key", required=True)
+@click.option("--preview-id", required=True)
+@click.option("--authorize-hangup-after", type=click.IntRange(1, 3600), help="Confirm the exact previewed timeout.")
+@click.pass_obj
+def call_approve(control, **kwargs) -> None:
+    """Approve one preview and run the call synchronously."""
+    _call_receipt(control.approve, **kwargs)
+
+
+@call_control.command("status")
+@click.option("--key", "attempt_key", required=True)
+@click.pass_obj
+def call_status(control, attempt_key: str) -> None:
+    """Read a saved attempt without invoking the adapter."""
+    _call_receipt(control.status, attempt_key=attempt_key)
+
+
+@call_control.command("mcp")
+@click.pass_obj
+def call_mcp(control) -> None:
+    """Serve only synthetic preview and status tools over stdio."""
+    from chatvault_mcp.mcp.sandbox import create_call_server
+
+    create_call_server(control).run(transport="stdio")
+
+
 @main.command("call-assistant")
 @click.option("--agent", "agent_file", type=click.Path(dir_okay=False, path_type=Path),
               help="Owner JSON for optional public facts, live directions and local follow-ups (GPT-Live only)")
@@ -3897,11 +3970,6 @@ def call_assistant_cmd(
             click.echo("This checks device configuration only. Verify two-way audio on a test call.")
         return
 
-    try:
-        recover_audio_route(DEFAULT_AUDIO_STATE_PATH)
-    except AudioDeviceError as exc:
-        raise click.ClickException(str(exc)) from exc
-
     caller_keys = tuple(part.strip() for part in (caller or "").split(",") if part.strip())
     raw_policy = {}
     if policy:
@@ -3918,6 +3986,11 @@ def call_assistant_cmd(
             disclosure=DEFAULT_DISCLOSURE,
             max_call_seconds=120,
         )
+    try:
+        recover_audio_route(DEFAULT_AUDIO_STATE_PATH)
+    except AudioDeviceError as exc:
+        raise click.ClickException(str(exc)) from exc
+
     from chatvault_mcp.voice.agent import AgentOptions
 
     live = engine == "openai-live"
@@ -4949,7 +5022,9 @@ class _SetupCommand(click.Command):
 @click.option("--replace", is_flag=True, help="Allow --write to replace another server or relax existing restrictions")
 @click.option("--config-path", type=click.Path(dir_okay=False), default=None, help="Custom JSON client config path for --write")
 @click.option("--verify", "do_verify", is_flag=True, default=False, help="Run read-only readiness + query smoke verification (probes configured loopback bridge if set)")
-@click.option("--interactive", "-i", is_flag=True, default=False, help="Launch guided terminal onboarding wizard")
+@click.option("--onboard", is_flag=True, help="Choose and authorize one local source. --json or --verify only checks it.")
+@click.option("--revoke", is_flag=True, help="Revoke access to the source selected by --onboard. Retains local files.")
+@click.option("--interactive", "-i", is_flag=True, default=False, help="Launch guided terminal client configuration")
 @click.option("--outbound", "configure_outbound", is_flag=True, default=False, help="Configure localhost outbound send bridge in config.json")
 @click.option("--outbound-url", default="http://127.0.0.1:36060/send", show_default=True, help="Outbound bridge HTTP endpoint")
 @click.option(
@@ -4984,6 +5059,8 @@ def setup_cmd(
     replace: bool,
     config_path: Optional[str],
     do_verify: bool,
+    onboard: bool,
+    revoke: bool,
     interactive: bool,
     configure_outbound: bool,
     outbound_url: str,
@@ -5017,6 +5094,26 @@ def setup_cmd(
             raise click.BadParameter(str(exc), param_hint="'--toolsets'") from exc
 
     resolved_cfg = _resolve_config_path(ctx, config_file)
+
+    if onboard or revoke:
+        from chatvault_mcp.onboarding import run_onboarding, show_checks
+
+        if (revoke and (onboard or do_verify)) or any((
+            client, transport, http_url, demo, demo_dir, core_only is not None, toolsets, read_only is not None,
+            print_only, do_write, replace, config_path, interactive, configure_outbound,
+        )):
+            raise click.UsageError("Run --onboard or --revoke separately from client or outbound setup.")
+        result = run_onboarding(resolved_cfg, revoke=revoke, verify=do_verify, as_json=as_json)
+        if as_json:
+            click.echo(json.dumps(result, indent=2))
+        else:
+            show_checks(result)
+            if result["ok"]:
+                click.echo("Use chatvault-mcp mcp --demo" if result["source"] == "demo" else
+                           "Restart your client with the same config. To revoke access, run setup --revoke.")
+        if not (result["ok"] or result["status"] == "cancelled" or (revoke and result["status"] == "revoked")):
+            ctx.exit(1)
+        return
 
     if demo_dir and not demo:
         raise click.UsageError("`--demo-dir` requires `--demo`.")
@@ -5091,7 +5188,24 @@ def setup_cmd(
             "Confirm that it runs with --demo before connecting."
         )
 
+    source_result = None
     if interactive or do_verify or not (client or configure_outbound):
+        from chatvault_mcp.onboarding import run_onboarding, show_checks, source_overview, verification_checks
+
+        overview = source_overview(resolved_cfg, demo=demo)
+        if interactive and not demo and transport != "streamable-http" and (
+            overview["accounts"] or overview["state"] in ("offline", "revoked") or overview["source"] == "zip"
+        ):
+            source_result = run_onboarding(resolved_cfg, revoke=False, verify=False, as_json=False)
+            show_checks(source_result)
+            if not source_result["ok"]:
+                if source_result["status"] != "cancelled":
+                    ctx.exit(1)
+                return
+            demo = source_result["source"] == "demo"
+            client_options["demo"] = demo
+            if read_only is None:
+                client_options["read_only"] = True
         if demo:
             demo_check = verify_setup_query(demo=True, demo_dir=demo_dir)
             report = {
@@ -5107,8 +5221,19 @@ def setup_cmd(
                 "ready_for_query": demo_check["ok"],
             }
         else:
-            report = run_doctor(config_file=resolved_cfg)
+            if source_result or overview["state"] in ("selection_required", "wrong_account") or overview["source"] == "zip":
+                # Never probe credentials on an implicitly chosen account.
+                report = {
+                    "schema": "wechat.core.doctor.v1", "version": __version__,
+                    "overall": "ok" if source_result else "warn", "skipped": True,
+                    "counts": {"ok": 0, "warn": 0, "fail": 0, "info": 0}, "checks": [],
+                }
+            else:
+                report = run_doctor(config_file=resolved_cfg)
             rec = recommend_onboarding_path(report)
+            if overview["state"] in ("selection_required", "revoked"):
+                rec.update(key_strategy=overview["state"], key_reason="Select and authorize a local source.",
+                           key_commands=["chatvault-mcp setup --onboard"], ready_for_query=False)
 
     if interactive:
         by_id = {c.get("id"): c for c in report.get("checks", [])}
@@ -5117,7 +5242,9 @@ def setup_cmd(
         if demo:
             if transport != "streamable-http":
                 click.echo("Demo: synthetic data only. No desktop login or outbound setup required.")
-        else:
+        elif not source_result:
+            click.echo("Select a local account or ZIP with chatvault-mcp setup --onboard. "
+                       "Cancel to stop without retries. Restart keeps a saved source. Use setup --revoke to revoke.")
             click.echo(f"WeChat version : {rec['wechat_version'] or 'not detected'} (series: {rec['wechat_series']})")
             click.echo(f"Key path       : {rec['key_strategy']} — {rec['key_reason']}")
             click.echo(f"Outbound path  : {rec['outbound_strategy']} — {rec['outbound_reason']}")
@@ -5144,7 +5271,9 @@ def setup_cmd(
                 ctx.invoke(sync, force=False, refresh=False, db_dir=None, keys=None, output=None, config=resolved_cfg)
 
         click.echo("\nRead-only query verification...")
-        v_res = demo_check if demo else verify_setup_query(config_file=resolved_cfg)
+        v_res = source_result or (demo_check if demo else verify_setup_query(config_file=resolved_cfg))
+        if not source_result:
+            show_checks(verification_checks(resolved_cfg, v_res, overview, demo_dir))
         if v_res.get("ok"):
             click.secho(
                 f"    OK — source={v_res['source']}, sessions_found={v_res['sessions_found']}",
@@ -5240,12 +5369,27 @@ def setup_cmd(
         return
 
     if do_verify:
-        verify_res = demo_check if demo else verify_setup_query(config_file=resolved_cfg)
+        if overview["state"] in ("selection_required", "wrong_account", "revoked"):
+            verify_res = {"schema": "wechat.core.verify.v1", "source": "none", "ok": False,
+                          "sessions_found": 0, "sample_count": 0}
+        else:
+            verify_res = demo_check if demo else verify_setup_query(config_file=resolved_cfg)
+        checks = verification_checks(resolved_cfg, verify_res, overview, demo_dir)
+        if not checks["ok"] and (overview["selected_account"] or overview["state"] in (
+            "selection_required", "wrong_account", "revoked", "offline",
+        )):
+            verify_res.update(ok=False, sessions_found=0, sample_count=0, error=checks["hint"])
+            rec.update(ready_for_query=False, key_strategy=checks["status"], key_reason=checks["hint"],
+                       key_commands=["chatvault-mcp setup --onboard"])
+        verify_res["checks"] = checks
+        if not as_json:
+            show_checks(checks)
         payload = {
             "schema": "wechat.core.setup-verify.v1",
             "overall": report.get("overall", "warn"),
             "recommendation": rec,
             "verify": verify_res,
+            "onboarding": overview,
             "doctor": report,
         }
         if as_json:
@@ -5343,10 +5487,13 @@ def setup_cmd(
         steps.append("Connect the synthetic server with `chatvault-mcp setup --demo --interactive`.")
     else:
         steps = build_onboarding_steps(report)
+        if overview["state"] in ("selection_required", "revoked"):
+            steps = ["Choose a source with chatvault-mcp setup --onboard or try chatvault-mcp setup --demo."]
     payload = {
         "schema": "wechat.core.setup.v1",
         "overall": report.get("overall", "warn"),
         "steps": steps,
+        "onboarding": overview,
         "recommendation": rec,
         "clients": clients,
     }
@@ -5373,6 +5520,7 @@ def setup_cmd(
         click.echo("  chatvault-mcp setup --demo --verify")
         click.echo("  chatvault-mcp setup --client claude-desktop --demo --write")
         return
+    click.echo("  chatvault-mcp setup --onboard")
     click.echo("  chatvault-mcp setup --interactive")
     click.echo("  chatvault-mcp setup --verify")
     click.echo("  chatvault-mcp setup --outbound --outbound-mode ilink")
@@ -5871,6 +6019,86 @@ def import_zip_cmd(
         f"(deduplicated={res['deduplicated']}, attachments={res['attachments_extracted']}) "
         f"across {len(res['sessions'])} session(s) -> {res['archive_db_path']}"
     )
+
+
+@main.command("group-digest")
+@click.option("--group", "groups", required=True, multiple=True, metavar="ID", help="Exact @chatroom ID. Repeat for each group.")
+@click.option("--date", "local_date", metavar="YYYY-MM-DD", help="Local calendar day to export.")
+@click.option("--yesterday", is_flag=True, help="Previous calendar day in the selected time zone.")
+@click.option("--timezone", default="Asia/Shanghai", show_default=True, metavar="NAME", help="IANA time zone.")
+@click.option("--status-file", type=click.Path(dir_okay=False, path_type=Path), help="Sync status (default daemon path).")
+@click.option("--db-dir", type=click.Path(file_okay=False, path_type=Path), help="Decrypted snapshot directory.")
+@click.option("--config", "-c", type=click.Path(dir_okay=False), help="Snapshot and privacy configuration.")
+@click.option("--include-hidden", is_flag=True, help="Include hide-listed groups and senders (CLI-only).")
+@click.option("--output", "-o", type=click.Path(dir_okay=False, path_type=Path), help="Write JSON atomically (0600) instead of stdout.")
+@click.pass_context
+def group_digest_cmd(ctx, groups, local_date, yesterday, timezone, status_file, db_dir, config, include_hidden, output):
+    """Export one day of group text and sync coverage as JSON without syncing."""
+    import sqlite3
+    from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+    from chatvault_mcp.config import source_access_allowed
+    from chatvault_mcp.daemon import DEFAULT_DAEMON_LABEL, _resolve_status_file
+    from chatvault_mcp.db.reader import HistoryReader
+    from chatvault_mcp.privacy_scope import PolicyProvider
+    from chatvault_mcp.reports.group_digest import build_group_digest
+
+    if any(not re.fullmatch(r"[\w.-]+@chatroom", group) for group in groups):
+        raise click.BadParameter("Expected an exact group ID ending in @chatroom.", param_hint="--group")
+    if len(set(groups)) != len(groups):
+        raise click.BadParameter("Duplicate group ID.", param_hint="--group")
+    if (local_date is None) != yesterday:
+        raise click.UsageError("Specify exactly one of --date or --yesterday.")
+    try:
+        zone = ZoneInfo(timezone)
+    except (ZoneInfoNotFoundError, ValueError, OSError) as exc:
+        raise click.BadParameter("Expected a valid IANA time zone.", param_hint="--timezone") from exc
+    try:
+        if yesterday:
+            day = datetime.datetime.now(zone).date() - datetime.timedelta(days=1)
+        else:
+            day = datetime.date.fromisoformat(local_date)
+            if day.isoformat() != local_date or day == datetime.date.max:
+                raise ValueError
+        start = datetime.datetime.combine(day, datetime.time.min, zone)
+    except (ValueError, OverflowError) as exc:
+        raise click.BadParameter("Expected a valid YYYY-MM-DD with a following day.", param_hint="--date") from exc
+
+    path = _resolve_config_path(ctx, config)
+    try:
+        cfg = load_send_config_fallback(path, require_explicit=path is not None)
+        snapshot = db_dir.expanduser().resolve() if db_dir else cfg.decrypted_dir
+        if cfg.source_grant_id and snapshot != cfg.decrypted_dir:
+            raise click.ClickException("--db-dir does not match the authorized snapshot.")
+        if not snapshot.is_dir():
+            raise click.ClickException("Decrypted snapshot unavailable. Check --db-dir or --config.")
+        status = _resolve_status_file(status_file, DEFAULT_DAEMON_LABEL)
+        if output:
+            output = output.expanduser()
+            target = output.resolve()
+            inputs = (status, cfg.config_file, cfg.keys_file)
+            replaces_input = any(
+                source and (target == source.resolve() or (target.exists() and source.exists() and target.samefile(source)))
+                for source in inputs
+            )
+            is_database = target.name.lower().endswith((".db", ".db-wal", ".db-shm", ".db-journal"))
+            in_client = cfg.db_dir.name == "db_storage" and target.is_relative_to(cfg.db_dir)
+            if replaces_input or in_client or (is_database and target.is_relative_to(snapshot)):
+                raise click.ClickException("--output must not replace an input file.")
+        with HistoryReader(snapshot, standalone=True) as reader:
+            payload = build_group_digest(
+                reader, PolicyProvider(cfg, config_path=path), groups, start, status, include_hidden=include_hidden,
+            )
+        if not source_access_allowed(cfg):
+            raise click.ClickException("Source authorization changed during the digest. Check --config.")
+    except (WeChatConfigError, OSError, ValueError, sqlite3.Error) as exc:
+        raise click.ClickException(_safe_cli_error(exc)) from exc
+
+    text = json.dumps(payload, ensure_ascii=False, indent=2)
+    if output:
+        _write_private_text(output, text + "\n")
+    else:
+        click.echo(text)
 
 
 @main.group("report")
@@ -6392,6 +6620,88 @@ def report_style_cmd(
         html_or_text=text_summary,
         meta=meta,
     )
+
+
+@main.group("archive")
+def archive_group() -> None:
+    """Create or verify private, portable offline transcripts."""
+
+
+def _archive_result(operation, as_json: bool) -> None:
+    import sqlite3
+
+    from chatvault_mcp.companion.profile import ConnectionProblem
+
+    from chatvault_mcp.privacy_scope import PrivacyMetadataError
+
+    try:
+        result = operation()
+    except PrivacyMetadataError:
+        raise
+    except ConnectionProblem as exc:
+        result = {"verified": False, "errors": [exc.code]}
+    except (WeChatConfigError, OSError, ValueError, sqlite3.Error, RuntimeError, OverflowError):
+        result = {"verified": False, "errors": ["invalid_or_unreadable_archive_or_snapshot"]}
+    if as_json:
+        click.echo(json.dumps(result, ensure_ascii=False))
+    elif result["verified"]:
+        counts = ", ".join(f"{key}={value}" for key, value in result["counts"].items())
+        click.echo(f'Verified index.html · {result["messages"]} messages · {counts}')
+        for item in result["attachments"]:
+            label = "".join(c if c.isprintable() else " " for c in item["title"])
+            name = item["file"]["name"] if item["file"] else "-"
+            click.echo(f'{item["time"]} {item["kind"]} {item["status"]} ({item["reason"]}) {name} {label}')
+    elif "owner_only_filesystem_required" in result["errors"]:
+        click.echo("Archive export and verify require POSIX owner-only permissions "
+                   "(0700 directories, 0600 files). Windows is unsupported.", err=True)
+    else:
+        click.echo("Archive failed: " + ", ".join(result["errors"]), err=True)
+    if not result["verified"]:
+        raise click.exceptions.Exit(1)
+
+
+@archive_group.command("export")
+@click.option("--session", required=True, help="Exact session ID")
+@click.option("--since", help="Inclusive Unix seconds or ISO-8601")
+@click.option("--until", help="Inclusive Unix seconds or ISO-8601")
+@click.option("--config", "-c", type=click.Path(dir_okay=False), help="Snapshot and privacy configuration")
+@click.option("--db-dir", type=click.Path(file_okay=False, path_type=Path), help="Decrypted snapshot directory")
+@click.option("--media-root", type=click.Path(file_okay=False, path_type=Path), help="Matching directory containing msg/")
+@click.option("--output", "-o", required=True, type=click.Path(file_okay=False, path_type=Path), help="New directory")
+@click.option("--json", "as_json", is_flag=True)
+@click.pass_context
+def archive_export(ctx, session, since, until, config, db_dir, media_root, output, as_json):
+    """Export one visible session and check the saved files. No sync or account discovery."""
+    from chatvault_mcp.privacy_scope import PolicyProvider
+    from chatvault_mcp.reports.archive import export_archive
+
+    start = _parse_timestamp_arg(since, name="since")
+    end = _parse_timestamp_arg(until, name="until")
+
+    def run():
+        path = _resolve_config_path(ctx, config)
+        cfg = load_send_config_fallback(path, require_explicit=path is not None)
+        if db_dir:
+            # Never mix an unrelated snapshot with the configured account's cache or image keys.
+            cfg.decrypted_dir = db_dir.expanduser()
+            cfg.wechat_base_dir = cfg.decrypted_dir
+            cfg.image_aes_key = cfg.image_xor_key = None
+        if media_root:
+            cfg.wechat_base_dir = media_root.expanduser()
+            cfg.image_aes_key = cfg.image_xor_key = None
+        return export_archive(cfg, PolicyProvider(cfg, config_path=path), session, start or 0, end, output)
+
+    _archive_result(run, as_json)
+
+
+@archive_group.command("verify")
+@click.argument("directory", type=click.Path(file_okay=False, path_type=Path))
+@click.option("--json", "as_json", is_flag=True)
+def archive_verify(directory, as_json):
+    """Check a copied archive without a config, database, account or network."""
+    from chatvault_mcp.reports.archive import verify_archive
+
+    _archive_result(lambda: verify_archive(directory), as_json)
 
 
 @main.group("export")

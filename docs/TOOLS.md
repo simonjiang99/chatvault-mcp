@@ -130,13 +130,19 @@ For media, decoded images, WAV files and Moments exports, follow the path in the
 | `wechat_core_media_export` | `resource_id: str` (req), `session: str` (req), `source_server_id: str` (req), `refresh: bool = False`, `extract_text: bool = False`, `max_chars: int = 20000`, `page_start: int = 1`, `page_limit: int = 10` | Copies unchanged local media bytes to private `media_export_dir` (`0600`); optionally extracts bounded document text (`.txt`/`.docx`/`.xlsx`/`.pptx`/`.pdf`). | `wechat.core.media.export.v1`, `exported_path`, `sha256`, `size`, optional `extracted_text` |
 | `wechat_core_audio_derive` | `resource_id: str` (req), `session: str` (req), `source_server_id: str` (req), `refresh: bool = False`, `transcribe: bool = False` | Decodes local SILK v3 (`pilk`) or `OPUS_RAW_V1` (`libopus`) `VoiceInfo` audio to 16 kHz PCM WAV; optionally runs local STT (`transcribe=True`). | `wechat.core.media.audio-derivation.v1`, `wav_path`, `codec`, `duration_ms`, optional `transcript` |
 | `wechat_core_image_derive` | `resource_id: str` (req), `session: str` (req), `source_server_id: str` (req), `refresh: bool = False`, `ocr: bool = False`, `ocr_backend: str = "auto"`, `return_image: bool = False`, `max_dimension: int = 1280` | Decodes plain, legacy XOR, V1, or V2 DAT images without mutating the source file or exposing keys; optionally runs local OCR (`ocr=True`) or returns native MCP `ImageContent` (`return_image=True`). | `wechat.core.media.image-derivation.v1`, `image_path`, `format`, `width`, `height`, optional `ocr_text` / `ImageContent` |
-| `wechat_core_send_text` | `body: str` (req), `idempotency_key: str` (req), `target: str` (req), `draft_only: bool = False`, `display_name: str = ""`, `require_elicitation: bool = False` | Sends or stages text via an explicitly configured adapter (optional MCP elicitation via `require_elicitation=True`). Requires a nonblank key. Keep the same key on subsequent inspection. | `status`, `state`, `operation_id`, `receipt`, `deduplicated`, optional `draft_only`. Hold `unknown` and `submitted` without replay |
+| `wechat_core_send_text` | `body: str` (req), `idempotency_key: str` (req), `target: str` (req), `draft_only: bool?`, `display_name: str = ""`, `require_elicitation: bool = False` | Sends or stages text via an explicitly configured adapter (optional MCP elicitation via `require_elicitation=True`). In stage mode, omitting `draft_only` stages a draft and explicit `False` is refused. Use the same nonblank key for inspection. | `status`, `state`, `operation_id`, `receipt`, `deduplicated`, optional `draft_only`. Hold `unknown` and `submitted` without replay |
 | `wechat_core_reply_quote` | `body: str` (req), `idempotency_key: str` (req), `source_server_id: str` (req), `target: str` (req) | Native quote submission is unavailable. Do not downgrade to plain text. | `wechat.core.error.v1` (`NotImplementedError`) |
 | `wechat_core_operation_get` | `idempotency_key: str` (req) | Reads the scoped operation and up to ten recent attempts without sending. | `idempotency_key`, `operation_id`, `status`, `attempts`, `attempt_history`, `receipt`, `delivery`, `retry_unknown=False` |
 | `wechat_core_reconcile` | `idempotency_key: str` (req), `refresh: bool = False`, `confirm: bool = False` | Optionally corroborates the outbound server ID in local history. A text candidate never establishes delivery. See [receipts](REPLY.md#operation-receipts). | `status`, `reconciliation.observation`, `state_confirmed_from_local_proof`, `confirmed_at`, safe record without body or metadata |
 | `wechat_core_queue_control` | `paused: bool` (req) | Persists paused/resumed state in the outbound SQLite ledger. | `paused: bool`, `counts` |
 
 **Rich messages and cached speech.** Compact reads can include `forwarded_items` with `item_count`, `mini_program`, `announcement`, `pat`, `transfer` or `red_packet`. Forwarded records are omitted if their authors cannot be checked under an active hide list or if they exceed 100 items including nested records. A tight `max_chars` budget can omit these optional fields. Payment status comes from the local snapshot when available and may be stale.
+
+**Service accounts.** Core sync and history queries include service-account template cards and article pushes by default. To opt out, set `CHATVAULT_INCLUDE_BIZ_MESSAGES=0` in [both sync and reader processes](CONFIG.md#environment-variables). Relationship analysis and the persistent personal chat index omit service pushes.
+
+**Mini-program cards.** For type-49 messages, ChatVault recognizes mini-program subtypes 33, 36, 40 and 44. It uses the XML app type if present and nonzero, otherwise the database subtype. It falls back to `<weappinfo>` only when both are absent or zero. Mini-program detection takes precedence over embedded `mmreader` template headers and details, including empty templates. ChatVault never launches or opens the mini program, follows its link or downloads its icon or content.
+
+Compact history returns `content_kind=mini_program` and the available `mini_program` fields `title`, `description`, `app_name`, `appid`, `username` and `pagepath`. Raw, compact and timeline searches can match these fields. The hide list also applies to card sources. Compact reads strip query strings and fragments from `pagepath`. Obsidian and HTML exports show the card text and metadata with the same path cleanup and sanitized links. Raw JSONL and CSV exports can retain the original XML, including query parameters. Use `--redact` to mask recognized sensitive values.
 
 When Weixin has already cached a voice transcript, message, context and timeline reads expose `voice_transcript`. Message and timeline search include this text without decoding audio or running a speech model. Run `chatvault-mcp index --chats --no-favorites` without an explicit `--limit` to refresh cached transcripts for previously indexed messages as well. These are `chat` entries. The separate `--voice` option runs local transcription.
 
@@ -230,13 +236,15 @@ Global flags include `--version`, `-c`/`--config FILE` and `-v`/`--verbose`.
   - `chatvault-mcp sync --watch --superagent-rules FILE` enables [local watch triage](CONFIG.md#superagent-watch-triage). The first successful snapshot sets the starting point. Later alerts go to a private SQLite file. Only counts appear in the terminal.
   - `chatvault-mcp triage [INPUT_FILE] [--rules FILE] [--state-file FILE] [--stats]` reads [offline JSONL](LOCAL_TRIAGE.md) and writes metadata-only alerts to stdout. Both commands use the same rules. Neither adds an MCP tool.
   - `chatvault-mcp workflow --rules FILE [--workspace DIR] compensate ID` creates a [local compensation preview](WORKFLOW.md#reverse-an-applied-change) for an applied CSV or JSONL change. Use the new ID for `dry-run`, `approve` or `reject`, and `execute`. Only an approved, current proposal can append a row. Workflow commands are CLI-only.
+  - `chatvault-mcp setup --onboard` — [select or renew a local source](CONFIG.md#local-source-authorization). Adding `--json` or `--verify` only checks the saved account or ZIP grant. Run `chatvault-mcp setup --revoke` separately with the same config to disable that grant and retain local files.
+  - `chatvault-mcp setup --interactive` guides MCP client setup and may offer source selection first. Run `chatvault-mcp setup --verify --json` separately for the local query check and `verify.checks`.
   - `chatvault-mcp setup [--client claude-desktop|cursor|claude-code|codex|antigravity|windsurf|openclaw] [--transport stdio|streamable-http] [--http-url URL] [--demo] [--demo-dir DIR] [--core-only/--no-core-only] [--toolsets LIST] [--read-only/--no-read-only] [--print] [--write] [--replace] [--config-path FILE] [--verify] [-i/--interactive] [--outbound] [--outbound-url URL] [--outbound-mode ilink|stage|send] [--approval-mode non_allowlist|all|off] [-c FILE] [--json]` — guided onboarding checklist, verification, optional outbound bridge setup, and safe JSON config merge (`--write` supports JSON clients `claude-desktop`, `cursor`, `antigravity`, `windsurf`, `openclaw` with `.bak` backup; `codex` and `claude-code` use `--print`).
   - `chatvault-mcp graph ACTION [TARGET] [--db-dir DIR] [-c FILE] [--limit N] [--offset N] [--history | --at TS] [--json]` builds or queries the [local memory graph](MEMORY_GRAPH.md). Only `facts` accepts `--history` for all versions or `--at TS` for facts valid at a given Unix second.
   - `chatvault-mcp demo [--dir DIR] [--reset] [--clean] [--json]` and `chatvault-mcp mcp --demo [--demo-dir DIR]` — create and serve an isolated synthetic sandbox with zero SIP changes or real data access.
   - `chatvault-mcp send-queue status --json` reports submitted, unknown and unbound work. `send-queue list --unbound [--limit N] [--json]` lists migration candidates without bodies. `send-queue bind KEY --account ACCOUNT --target TARGET` requires the configured account and exact target, removes earlier approval and places one local item in review. See [migration](REPLY.md#migrating-an-existing-ledger).
   - `chatvault-mcp doctor [-c FILE] [--db-dir DIR] [--json] [--strict]` — read-only environment, permission, key, window-sharing, snapshot, decoder, and send-scope diagnostic suite (`--strict` exits `1` only when `overall == "fail"`).
   - `chatvault-mcp keys [-m auto|lldb|vm] [-o FILE] [--db-dir DIR] [--pid PID] [--timeout SEC] [--image-keys-only] [--shadow-bootstrap] [--wechat-app APP] [--passphrase-file FILE | --passphrase-hex HEX] [--discover-external] [--import FILE] [--import-format auto|wxkey|wechat-cli|wcdb-key-tool|greenbubbles] [--save-passphrase] [--passphrase-store auto|keychain|file] [--clear-passphrase] [--json] [-c FILE]` — extract, derive offline from passphrase (`--passphrase-file`), discover external BYOK sources, or import/verify SQLCipher and V2 `.dat` image keys. Platform coverage varies by client build.
-    - A failed shadow run with no verified databases exits with status 1. The `diagnostic_code` field distinguishes `permission_denied`, `debugger_failed`, `timeout`, `no_databases`, `no_output`, `invalid_output`, `operation_failed` and `unverified`. Share only the code and software versions, never raw logs or key files. Keep system protections enabled. ZIP import and `wechat_core_imported_search` cover only exported messages and do not enable live sync.
+    - A failed shadow run with no verified databases exits with status 1. The `diagnostic_code` field distinguishes `permission_denied`, `debugger_failed`, `client_exited`, `desktop_wechat_running`, `timeout`, `no_databases`, `no_output`, `invalid_output`, `operation_failed` and `unverified`. Share only the code and software versions, never raw logs or key files. Keep system protections enabled. ZIP import and `wechat_core_imported_search` cover only exported messages and do not enable live sync.
   - `chatvault-mcp timeline [--db-dir DIR] [-c FILE] [--session-type all|dm|group] [--since TS] [--until TS] [-q TEXT] [--sender NAME] [--limit 50] [--order desc|asc] [--cursor CUR] [--redact] [--include-hidden] [--include-recalls/--no-include-recalls] [--exclude-noise] [--json]` — unified cross-session timeline with `PrivacyPolicy` filtering, in-place recall restoration, and optional redaction.
   - `chatvault-mcp threads SESSION [--since TS] [--until TS] [--limit 20] [--max-messages 500] [--time-gap 300] [--exclude-noise] [--no-acks] [--min-messages 1] [--sort recency|activity] [--include-hidden] [--db-dir DIR] [-c FILE] [--json]` — reconstruct deterministic `<refermsg>` + time-gap reply threads.
   - `chatvault-mcp crm [--dormant-days N] [--tag TAG] [--min-messages 0] [--sort-by recency|volume|dormant|shared_groups] [--between PAIR] [--limit 50] [--redact] [--db-dir DIR] [-c FILE] [--json]` — local contact relationship signals and pairwise comparison.
@@ -244,6 +252,8 @@ Global flags include `--version`, `-c`/`--config FILE` and `-v`/`--verbose`.
   - `chatvault-mcp calls [--db-dir DIR] [-c FILE] [--days 30] [--since TS] [--until TS] [--missed/--all] [--session ID] [--limit 100] [--json]` — read-only local voice/video call records.
   - `chatvault-mcp calls --transcripts [--open ID] [--handoff] [--limit 100] [-c FILE] [--json]` — list or open saved assistant calls; `--handoff` prints a read-only handoff summary for the opened call.
   - `chatvault-mcp call-assistant [--engine local|openai-live] [--live-voice NAME] [--route speaker|silent|loopback] [--mic-device NAME] [--speaker-volume N] [--capture-gain-db DB] [--capture-device DEV] [--playback-device DEV] [--list-devices | --check-audio] [--policy FILE] [--caller KEYS] [--disclosure TEXT] [--tts-voice NAME] [--brain-cmd CMD] [--whisper-model FILE] [--transcribe-cmd CMD] [--language zh] [--whisper-prompt TEXT] [--max-seconds N] [--idle-timeout SEC] [--vad-rms N] [--wait/--no-wait] [--wait-timeout SEC] [--switch-defaults/--no-switch-defaults] [--notify/--no-notify] [--log-transcript/--no-log-transcript] [--view] [--save-transcript/--no-save-transcript] [--json]` — [human-answered call screening on macOS](#call-assistant-on-macos).
+  - `chatvault-mcp archive export --session ID -o NEW_DIR [--since TS] [--until TS] [-c FILE] [--db-dir DIR] [--media-root DIR] [--json]` saves and verifies one [portable offline archive](MEDIA_JOBS.md#portable-offline-archive) from a decrypted snapshot. Attachment states are `original`, `preview_only`, `missing` and `unknown`. Copied attachments are unredacted. No recovery or write-back occurs.
+  - `chatvault-mcp archive verify DIR [--json]` checks private permissions, manifest, local HTML and copied bytes offline. Both archive commands require POSIX. Preserve directory mode `0700` and file mode `0600` when copying. Exit 0 means integrity checks passed even if the source had gaps. Open `DIR/index.html` for the transcript.
   - `chatvault-mcp import-zip ZIP_PATH [--archive-db FILE] [--media-dir DIR] [--session-name NAME] [-c FILE] [--json]` — safely validate and import Desktop Chat 4.1.13+ merge-forward ZIP transcripts & attachments into SQLite + FTS5.
   - `chatvault-mcp report daily|favorites|portrait|style` — generate offline HTML or JSON reports. All accept `--db-dir`, `-c`, `--session`, `--days`, `--limit`, `-o`/`--output`, `--redact`, `--include-hidden` and `--json`.
     - `chatvault-mcp report portrait --session CONTACT` requires a contact. Only `daily` and `portrait` accept `--claims-file` and `--validate-evidence`.
@@ -264,6 +274,77 @@ Global flags include `--version`, `-c`/`--config FILE` and `-v`/`--verbose`.
   - `chatvault-mcp serve [--host HOST] [--port PORT] [--mcp-port PORT] [--mcp-transport sse|streamable-http] [--http-token-file FILE] [--insecure-no-auth] [--mode all|mcp|api] [--db-dir DIR] [--core-only] [--toolsets LIST] [--read-only] [--spotlighting/--no-spotlighting] [--spotlighting-mode envelope|delimited] [-c FILE]` — unified service runner (`--mode all` runs REST on `:8300` and secured FastMCP SSE on `:8301` or Streamable HTTP on `:8302/mcp`).
   - `chatvault-mcp recall [-i 2.0] [-a DIR] [--db-dir DIR] [-s ID] [--once] [-c FILE]` — run dual-signal anti-recall monitor (CLI `--interval` defaults to `2.0`s).
   - `chatvault-mcp upgrade [--check] [--json]` — check GitHub Releases and upgrade Homebrew / `uv` / `pipx` installations. (For outbound `send` and `reply` CLI options, see [REPLY.md](REPLY.md).)
+
+### Daily group digest
+
+Use `group-digest` to read one calendar day from an [authorized local snapshot](CONFIG.md#group-digest-inputs). For the previous day in Beijing time, replace the sample ID with an exact group ID.
+
+```sh
+chatvault-mcp group-digest --group example@chatroom --yesterday
+```
+
+`chatvault-mcp group-digest --group ID [--group ID...] (--date YYYY-MM-DD | --yesterday) [--timezone NAME] [--status-file FILE] [--output FILE] [-c CONFIG] [--db-dir DIR] [--include-hidden]`
+
+Repeat `--group` for each distinct `@chatroom` ID. Display names and duplicate IDs are rejected. Choose either `--date` or `--yesterday`. The interval `[since, until)` runs from local midnight up to the next midnight in the selected IANA time zone (default `Asia/Shanghai`).
+
+The CLI writes JSON (`chatvault.group-digest.v1`) to stdout or, with `--output FILE`, atomically to a private file (mode `0600`). It reads plain text only from the listed groups. It skips DMs, media, files, stickers, cards and merged forwards. It never starts a sync or changes the chat client.
+
+- Each group has a `text_message_count` and chronological `messages`. A group with `found=true` and zero messages has no visible text in that interval. A hidden group or one without a message table returns `found=false`.
+- Privacy exclusions apply to groups and senders. Contact or tag exclusions also suppress messages whose sender cannot be verified. Use `--include-hidden` only when authorized to override the hide-list for this run.
+- Check `last_sync` and `missing_ranges` before treating a day as quiet. Missing, unusable or failed sync status marks the whole day as unverified. If the reported successful sync time `T` precedes `until`, the range `[max(since, T), until)` is flagged as `after_last_successful_sync`. A successful sync at or after `until` leaves no flagged range.
+- The status file describes the latest sync across databases. Even an empty `missing_ranges` cannot prove every group message arrived. A failed snapshot read is an error. Check the command's exit status before consuming the output.
+
+### Outbound voice call sandbox
+
+`call-control` simulates a voice call offline by default. Leave `CHATVAULT_CALL_ADAPTER_CMD` unset for these examples. Choose a [private sandbox directory](CONFIG.md#outbound-voice-call-sandbox) for `DIR` and use it throughout. Preview the target and optional hang-up time first.
+
+```bash
+chatvault-mcp call-control --sandbox DIR preview --key demo-1 --target demo-alice --hangup-after 10
+```
+
+Use an exact ID or a unique exact name. The fixed directory contains Alice (`demo-alice`) and two contacts named Sam (`demo-sam-1` and `demo-sam-2`). For Sam, specify the ID.
+
+Review the `queued` JSON receipt and replace `ID` below with its `preview_id`. Only the CLI can approve. For a timed hang-up, authorize exactly the requested number of connected seconds (1–3600). Omit both time options to let only the peer end the call.
+
+```bash
+chatvault-mcp call-control --sandbox DIR approve --key demo-1 --preview-id ID --authorize-hangup-after 10
+chatvault-mcp call-control --sandbox DIR status --key demo-1
+```
+
+Approval runs the simulation synchronously in virtual time. This example records `queued → dialing → connected → hangup → ended` with result `timeout`. The simulated peer ends the call at 60 connected seconds (`peer_ended`) if the timer is absent, later or tied. Both `external_dispatch` and `native_verified` are always `false`.
+
+An attempt key accepts 1–128 ASCII letters, digits or characters from `_.:-`. Each key binds one immutable request per sandbox. Repeating the same preview or approval never redials. If the adapter fails or cannot confirm the outcome, the result is `unknown`. An interruption can leave the last recorded state at `dialing`, `connected` or `hangup`. Check `status` with the original key. Keep the receipts and never retry an uncertain attempt with a new key.
+
+The separate stdio FastMCP server exposes only `wechat_sandbox_call_preview(attempt_key, target, hangup_after=None)` and the read-only `wechat_sandbox_call_status(attempt_key)`.
+
+### External call helper protocol
+
+An optional macOS example helper is included in [`scripts/wechat_ui_helper.swift`](CONFIG.md#example-macos-ui-helper). With a [trusted local helper](CONFIG.md#external-outbound-call-helper), preview performs contact lookups only. Check the exact `target_id`, `display_name`, account and timer before approving. **The second command can dial a real contact.** Replace `ID` with the reviewed `preview_id` and use the same command and private directory throughout.
+
+```bash
+helper='"/absolute/path/to/call helper" --stdio'
+chatvault-mcp call-control --sandbox DIR --adapter-cmd "$helper" preview --key trial-1 --target CONTACT_ID --hangup-after 10
+chatvault-mcp call-control --sandbox DIR --adapter-cmd "$helper" approve --key trial-1 --preview-id ID --authorize-hangup-after 10
+CHATVAULT_CALL_ADAPTER_CMD="$helper" chatvault-mcp call-control --sandbox DIR status --key trial-1
+```
+
+External receipts use `wechat.call.v1`, `simulation=false` and `external_dispatch=true`. These flags identify the adapter even while queued. Only `approve` can dial. A queued preview expires after five minutes (`expires_at` in Unix seconds). Repeating preview does not renew it. A different command or switching modes cannot approve the same key. Status only reads the receipt.
+
+Each invocation reads one UTF-8 JSON object from stdin and returns one UTF-8 JSON object on stdout (at most 64 KiB), then exits zero. Use exactly the fields shown. For example, a timed call uses these exchanges.
+
+| Request | Response |
+| --- | --- |
+| `{"op":"matches","target":"Alice"}` | `{"matches":[{"target_id":"demo-alice","display_name":"Alice"}]}` |
+| `{"op":"dial","target_id":"demo-alice","attempt_key":"trial-1"}` | `{"target_id":"demo-alice","attempt_key":"trial-1","native_verified":true}` |
+| `{"op":"wait","attempt_key":"trial-1","target_id":"demo-alice","timeout":10}` | `{"target_id":"demo-alice","attempt_key":"trial-1","ended":false,"elapsed":10,"native_verified":true}` |
+| `{"op":"hangup","attempt_key":"trial-1","target_id":"demo-alice"}` | `{"target_id":"demo-alice","attempt_key":"trial-1","ok":true,"native_verified":true}` |
+| `{"op":"wait","attempt_key":"trial-1","target_id":"demo-alice","timeout":0}` | `{"target_id":"demo-alice","attempt_key":"trial-1","ended":true,"elapsed":10,"native_verified":true}` |
+
+- Return all exact matches by name or ID, including an empty list for no match. IDs and names must each contain 1–256 characters. Preview and approval both require a unique match and look up its ID again.
+- Return the dial handle only after connection. Persist the mapping from attempt key and target ID to that exact native call across invocations. Include the observed identity on each wait and hangup response. Refuse duplicate dials, account changes and stale handles. Never hang up whichever call happens to be active.
+- Wait until the peer ends or the timeout elapses. Return cumulative connected seconds as a nonnegative integer. A `null` timeout allows only peer termination. A zero timeout checks for a confirmed end after hang-up. The controller requires the full authorized duration before requesting hang-up.
+- `native_verified` is optional on dial, wait and hangup responses. Set it only with direct native evidence. A completed receipt reports `true` only if all these replies explicitly said `true`.
+- Commands have a 30-second limit plus the requested wait (one hour extra for `null`). Exit nonzero on failure. Failed lookups prevent dialing. Invalid responses, timeouts or failures after the durable dial claim leave an uncertain outcome without retries. **The call may still be active.** Check the native UI and the original receipt before taking any further action.
 
 ### Call assistant on macOS
 
