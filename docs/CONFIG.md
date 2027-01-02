@@ -453,7 +453,7 @@ See the [CLI example and JSON protocol](TOOLS.md#external-call-helper-protocol).
 
 It opens chats and looks up sidebar names through [wechat-send-bridge](https://github.com/Popcornnnnnnnn/wechat-send-bridge) `wxsend`, observes the call menu and call window, waits for the authorized duration and clicks the hang-up control. It reports native call verification only after observing the target in the call window. Call targets must support WeChat voice calls; the helper does not switch accounts or infer a missing identity. Set `CHATVAULT_WECHAT_HELPER_ALIASES` to a JSON object mapping an exact target ID to its visible chat title when they differ.
 
-For Moments, the example currently supports `publish` only, with one image supplied by `CHATVAULT_WECHAT_HELPER_IMAGE`; `audience` may be `self` or `public`. It reports `native_verified=false` after the composer closes because the private feed may not be readable from OCR. `like`, `unlike`, `comment` and `reply` are not implemented in this example and exit nonzero.
+For Moments, the example supports `publish`, `like`, `unlike`, `comment` and `reply`. `publish` requires one image supplied by `CHATVAULT_WECHAT_HELPER_IMAGE`; `audience` may be `self` or `public`. It reports `native_verified=false` after the composer closes because the private feed may not be readable from OCR. For feed actions, set `CHATVAULT_WECHAT_HELPER_ALIASES` so each fixture post ID (`target`/`post_id`) maps to an exact visible OCR phrase on that post. A reply also needs its `parent` comment ID mapped to an exact visible phrase; optional author and destination mappings let the helper check the visible name near the target. The helper finds the post in the visible feed, opens its two-dot action menu, selects Like/Cancel/Comment, uses the visible comment input or the parent comment Reply menu, and sends through the visible Send control. Comments and replies report `native_verified=true` only when the posted text is observed in OCR; likes report `native_verified=false`. Ambiguous targets, missing mappings or missing UI controls exit nonzero.
 
 ```sh
 swiftc -O scripts/wechat_ui_helper.swift -o "$HOME/.local/bin/chatvault-wechat-ui-helper"
@@ -542,7 +542,7 @@ Saving is off by default. Set `CHATVAULT_SAVE_TRANSCRIPT=1` to keep text and tim
 - **Foreground incremental watch (`chatvault-mcp sync --watch`):** Watches `db_storage` and its Desktop Chat 4.x subdirectories with `kqueue` on macOS/BSD, `inotify` on Linux and recursive directory change notifications on Windows, debouncing WAL bursts (`--debounce-ms`). On Windows a directory change wakes the sync loop, which checks for stale databases. If notifications fail, polling continues (5 seconds by default on Windows). All platforms run periodic sweeps (`--fallback-interval`, `--full-sync-interval`) and write aggregate-only counts to `--status-file`. Pass `--core-only` to watch only `session.db`, `contact.db`, and `message_*.db`.
 - **Background macOS LaunchAgent (`chatvault-mcp daemon`):** Install and manage a `KeepAlive` background watcher cleanly:
   ```bash
-  chatvault-mcp daemon install [--core-only] [--debounce-ms 300] [--fallback-interval 15]
+  chatvault-mcp daemon install [--core-only] [--debounce-ms 300] [--fallback-interval 15] [--superagent-rules FILE]
   chatvault-mcp daemon status [--json]
   chatvault-mcp daemon uninstall [--keep-plist]
   ```
@@ -557,6 +557,29 @@ Use `{}` for defaults. For example, save `{"attention":{"focus_mode":true}}` as 
 chatvault-mcp sync --watch --core-only --config config.json --superagent-rules triage.json
 ```
 
+To deliver local desktop notifications for new alerts, add a `notify` policy to the
+same rules file. It is disabled by default; opt in explicitly:
+
+```json
+{
+  "attention": {"focus_mode": true},
+  "notify": {"enabled": true, "routes": ["interrupt"], "retry_seconds": 30, "max_attempts": 3}
+}
+```
+
+The watcher sends metadata-only notifications (`ChatVault · priority`, event type
+and a short opaque session reference plus reason codes); message text, names and
+sender IDs are not included. `routes` defaults to `["interrupt"]`; add `"digest"`
+only if you want every digest-routed alert to notify too. Success updates the
+archived alert's `notification_sent` flag. Failed notifications stay in the private
+state and retry after `retry_seconds` (5–3600) up to `max_attempts` (1–10), including
+after a restart; an unsupported desktop notifier is retried and then abandoned
+with a count. Notification failures never roll back triage or advance offsets.
+A successful send is recorded before the next cycle, so the same alert is not sent
+twice. The foreground watcher prints `superagent notify: sent=… retry=… abandoned=…`
+when it dispatches. `daemon install --superagent-rules FILE` puts the same rules
+and notifications in the background LaunchAgent or systemd user service.
+
 The first successful snapshot records starting positions without sending read receipts or producing alerts.
 Later cycles, including the first cycle after a restart, read appended rows in regular
 message shards. Each table has its own SQLite rowid position. Older or equal message
@@ -568,8 +591,10 @@ Rules load at startup. The account ID supplies the default `self_id`. Contact,
 group and tag exclusions run before scoring. When exclusions are active, unverified
 senders are skipped. Missing contact metadata stops triage until a later cycle.
 Cooldown, rate limits and quiet hours use message time. A nonempty cycle prints
-only counts such as `superagent: interrupt=0 digest=2`. Routes are suggestions.
-No notifications, models, workers or trigger actions are started by this option.
+only counts such as `superagent: interrupt=0 digest=2`; notification counts appear
+only when the `notify` policy is enabled. Routes are suggestions for notification
+routing and downstream consumers. Models and trigger actions are still separate;
+the `notify` policy is the only active delivery added by this option.
 
 The private file `<runtime_dir>/superagent/<scope>.sqlite` is scoped by account,
 source directory and decrypted directory. The watcher commits its positions and

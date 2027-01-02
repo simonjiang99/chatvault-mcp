@@ -18,11 +18,18 @@
 from __future__ import annotations
 
 from collections import Counter
+from contextlib import closing
 import hashlib
+import json
 from pathlib import Path
+import sqlite3
+import sys
+import time
+from typing import Callable
 
 from chatvault_mcp.config import Config
 from chatvault_mcp.db.reader import HistoryReader
+from chatvault_mcp.platform.notifier import send_notification
 from chatvault_mcp.privacy_scope import PolicyProvider, PrivacyMetadataError, SessionMetaIndex, is_session_excluded
 from chatvault_mcp.superagent.local import LocalTriage, Settings, alert_history
 
@@ -37,6 +44,88 @@ class WatchTriage:
         scope = "\0".join((config.wxid, str(config.db_dir.resolve()), str(self.directory.resolve())))
         key = hashlib.blake2b(scope.encode(), digest_size=16).hexdigest()
         self.path = config.runtime_dir / "superagent" / f"{key}.sqlite"
+
+    def alerts(self, limit: int = 50) -> list[dict]:
+        """Read recent archived alerts without creating or changing the watch database."""
+        if not 1 <= limit <= 500:
+            raise ValueError("Limit must be between 1 and 500.")
+        if not self.path.exists():
+            return []
+        with closing(sqlite3.connect(self.path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+            rows = db.execute(
+                "SELECT summary FROM alerts_v1 ORDER BY at DESC, id DESC LIMIT ?", (limit,),
+            ).fetchall()
+        alerts = []
+        for (raw,) in rows:
+            value = json.loads(raw)
+            if not isinstance(value, dict) or value.get("schema") != "chatvault.superagent.alert.v1":
+                raise ValueError("Invalid triage state.")
+            alerts.append(value)
+        return alerts
+
+    def notify_once(
+        self, *, now: int | None = None, notifier: Callable[..., str] | None = None,
+    ) -> Counter[str]:
+        """Deliver pending metadata-only alerts with durable retry and no duplicate sends."""
+        policy = self.settings.notify
+        counts: Counter[str] = Counter()
+        if not policy.enabled or not self.path.exists():
+            return counts
+        current = int(time.time()) if now is None else int(now)
+        send = notifier or send_notification
+        with alert_history(self.path, watch=True) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            rows = db.execute(
+                "SELECT n.alert_id,n.attempts,a.summary FROM notifications_v1 n "
+                "JOIN alerts_v1 a ON a.id=n.alert_id "
+                "WHERE n.status='pending' AND n.attempts < ? AND n.next_attempt_at <= ? "
+                "ORDER BY a.at, n.alert_id LIMIT 100",
+                (policy.max_attempts, current),
+            ).fetchall()
+            for alert_id, attempts, raw in rows:
+                try:
+                    alert = json.loads(raw)
+                    if not isinstance(alert, dict) or alert.get("schema") != "chatvault.superagent.alert.v1":
+                        raise ValueError("Invalid triage state.")
+                    priority = str(alert.get("priority") or "P2")[:8]
+                    event_type = str(alert.get("event_type") or "message")[:60]
+                    route = str(alert.get("route") or "digest")[:16]
+                    reference = str(alert.get("session_ref") or "")[:8]
+                    reasons = [str(reason)[:40] for reason in alert.get("reasons", [])[:2]]
+                    detail = " · ".join(part for part in (route, reference, ", ".join(reasons)) if part)
+                    outcome = send(
+                        title=f"ChatVault · {priority}", message=detail, subtitle=event_type, platform=sys.platform,
+                    )
+                except Exception:
+                    outcome = "notify_error"
+                try:
+                    success = isinstance(outcome, str) and outcome.startswith("notified_")
+                except Exception:
+                    success = False
+                attempts += 1
+                if success:
+                    alert["notification_sent"] = True
+                    db.execute("UPDATE alerts_v1 SET summary=? WHERE id=?", (json.dumps(alert), alert_id))
+                    db.execute(
+                        "UPDATE notifications_v1 SET attempts=?,status='sent',last_outcome=? WHERE alert_id=?",
+                        (attempts, str(outcome)[:64], alert_id),
+                    )
+                    counts["sent"] += 1
+                elif attempts >= policy.max_attempts:
+                    db.execute(
+                        "UPDATE notifications_v1 SET attempts=?,status='abandoned',last_outcome=?,next_attempt_at=0 "
+                        "WHERE alert_id=?",
+                        (attempts, str(outcome)[:64], alert_id),
+                    )
+                    counts["abandoned"] += 1
+                else:
+                    db.execute(
+                        "UPDATE notifications_v1 SET attempts=?,status='pending',last_outcome=?,next_attempt_at=? "
+                        "WHERE alert_id=?",
+                        (attempts, str(outcome)[:64], current + policy.retry_seconds, alert_id),
+                    )
+                    counts["retry"] += 1
+        return counts
 
     def evaluate_once(self) -> Counter[str]:
         """Commit the alerts, limits and offsets together. Failed cycles can be replayed."""

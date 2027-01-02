@@ -1098,6 +1098,15 @@ def sync(
                         click.echo(f"  superagent: interrupt={counts['interrupt']} digest={counts['digest']}")
                 except Exception:
                     click.echo("  SuperAgent triage failed. Will retry on the next sync cycle.", err=True)
+                try:
+                    notified = triage.notify_once()
+                    if notified:
+                        parts = " ".join(
+                            f"{name}={notified[name]}" for name in ("sent", "retry", "abandoned") if notified[name]
+                        )
+                        click.echo(f"  superagent notify: {parts}")
+                except Exception:
+                    click.echo("  SuperAgent notification failed. Will retry on the next sync cycle.", err=True)
             if trigger_engine is not None and trigger_reader is not None:
                 try:
                     trigger_reader.refresh()
@@ -7429,6 +7438,7 @@ def daemon_task(ctx, operation, label, config, as_json):
 @click.option("--full-sync-interval", type=float, default=300.0, show_default=True, help="Periodic full sync interval (seconds)")
 @click.option("--status-file", type=click.Path(dir_okay=False), default=None, help="Aggregate sync status file path")
 @click.option("--config", "-c", "config_file", type=click.Path(dir_okay=False), default=None, help="Path to config.json file")
+@click.option("--superagent-rules", type=click.Path(dir_okay=False, path_type=Path), default=None, help="Opt in to local SuperAgent watch triage and notifications with this rules file")
 @click.option("--print-only", is_flag=True, default=False, help="Print the service definition without writing or starting it")
 @click.option("--no-load", is_flag=True, default=False, help="Write the service file without contacting the service manager")
 @click.option("--json", "as_json", is_flag=True, default=False, help="Output structured JSON")
@@ -7443,6 +7453,7 @@ def daemon_install(
     full_sync_interval: float,
     status_file: str | None,
     config_file: str | None,
+    superagent_rules: Path | None,
     print_only: bool,
     no_load: bool,
     as_json: bool,
@@ -7461,6 +7472,7 @@ def daemon_install(
             full_sync_interval=full_sync_interval,
             status_file=Path(status_file) if status_file else None,
             config_file=resolved_cfg,
+            superagent_rules=superagent_rules,
             print_only=print_only,
             load=not no_load,
         )
@@ -7765,16 +7777,26 @@ def open_loops_cmd(
     is_flag=True,
     help="Collapse digest-routed alerts per conversation over this input (in memory; no --state-file).",
 )
+@click.option(
+    "--list-watch",
+    is_flag=True,
+    help="Read recent archived alerts from the watch triage state for --rules.",
+)
+@click.option(
+    "--limit", type=click.IntRange(1, 500), default=50, show_default=True,
+    help="Maximum archived watch alerts to return with --list-watch.",
+)
 @click.pass_context
 def triage_cmd(
     ctx: click.Context, input_file: str, rules: Path | None, state_file: Path | None,
-    stats: bool, batch_digest: bool,
+    stats: bool, batch_digest: bool, list_watch: bool, limit: int,
 ) -> None:
     """Filter message or trigger archive JSONL into local, metadata-only alerts on stdout.
 
     Read INPUT_FILE or stdin (-). No notifications, network, model or account discovery.
     Use the root --config option for privacy exclusions. Batch digest collapses
     digest-routed alerts by opaque conversation reference and keeps interrupts separate.
+    --list-watch reads recent alerts recorded by a watch triage state instead of input.
     """
     from collections import Counter
     import sqlite3
@@ -7788,6 +7810,24 @@ def triage_cmd(
 
     if batch_digest and state_file is not None:
         raise click.ClickException("Batch digest uses in-memory history; omit --state-file.")
+    if list_watch:
+        if rules is None:
+            raise click.ClickException("--list-watch requires --rules.")
+        if input_file != "-":
+            raise click.ClickException("--list-watch does not read INPUT_FILE.")
+        if batch_digest or stats or state_file is not None:
+            raise click.ClickException("--list-watch cannot be combined with --batch-digest, --stats or --state-file.")
+        from chatvault_mcp.superagent.watch import WatchTriage
+
+        config_file = _resolve_config_path(ctx, None)
+        try:
+            cfg = load_config(config_file=config_file, strict=True)
+            alerts = WatchTriage(cfg, rules).alerts(limit)
+        except (WeChatConfigError, OSError, ValueError, MaintenanceError, RecursionError, sqlite3.Error):
+            raise click.ClickException("Cannot read watch alert state.") from None
+        for alert in alerts:
+            click.echo(json.dumps(alert, separators=(",", ":")))
+        return
 
     try:
         _, config = _read_config_file_strict(ctx.obj["config_file"])
